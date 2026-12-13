@@ -155,3 +155,126 @@ print(batch["captions"][0][0])    # first caption for the first image
 * The loader only splits captions on line breaks. Caption normalization, vocabulary construction, tokenization, and padding belong to the captioning pipeline.
 
 
+
+## 12. Classification CLI, Inference and Grad-CAM (Workstream D)
+
+All classification commands go through one entry point, `src/cli.py`.
+Run them from the project root.
+
+### Setup
+
+```bash
+pip install -r requirements.txt
+```
+
+Trained checkpoints are **not** in Git. Download `best_model.pth` from the shared
+Google Drive folder (`Transfer-Learning/Fine-Tuning/` or `Feature-Extraction/`).
+
+### Train
+
+```bash
+# Pretrained ResNet18, full fine-tuning (current best model)
+python -m src.cli train --task classification --config configs/classification_fine_tuning.yaml
+
+# Pretrained ResNet18, frozen backbone
+python -m src.cli train --task classification --config configs/classification_feature_extraction.yaml
+
+# Any config value can be overridden from the command line
+python -m src.cli train --config configs/classification_fine_tuning.yaml --epochs 5 --weight-decay 0.001
+```
+
+`train` reuses the existing `src.transfer_learning.train.run_experiment`, so results
+match the original pipeline. `configs/classification_scratch.yaml` is a template for
+the scratch CNN and becomes runnable once that model is registered.
+
+### Predict one image
+
+```bash
+python -m src.cli predict --task classification \
+    --checkpoint path/to/Fine-Tuning/best_model.pth \
+    --image path/to/bird.jpg --top-k 5
+```
+
+Prints the top-5 species with probabilities. Add `--json pred.json` to save them.
+Species names come from the Hugging Face dataset metadata; pass
+`--class-names names.json` to work offline.
+
+### Evaluate a checkpoint
+
+```bash
+python -m src.cli evaluate --task classification \
+    --checkpoint path/to/Hyperparameter-Tuning/WD-01/best_model.pth \
+    --output-dir path/to/Hyperparameter-Tuning/WD-01
+```
+
+Computes, on the 1,198-image validation split: validation loss, accuracy, top-5
+accuracy, and macro/weighted precision, recall and F1. It saves
+`evaluation_metrics.json`, `confusion_matrix.csv` (rows = true class) and
+`validation_predictions.csv` (one row per image), the same files as the earlier
+experiments. Nothing is retrained.
+
+### Hyperparameter tuning: Grid Search vs Random Search
+
+```bash
+python -m src.cli tune --task classification \
+    --config configs/tuning_fine_tuning.yaml --method both
+```
+
+- Tunes **learning rate** and **weight decay** for fine-tuned ResNet18. Model, split,
+  transforms, batch size, epochs and seed are fixed, so the comparison is fair.
+- **Grid Search:** 3 learning rates x 2 weight decays = 6 trials.
+- **Random Search:** the same budget (6 trials), sampled log-uniformly from
+  `lr in [1e-5, 1e-3]` and `wd in [1e-6, 1e-2]`, with a fixed sampling seed.
+- Each trial trains with the existing `run_experiment`, then evaluates its best
+  checkpoint. Selection metric: **macro F1**.
+- If Colab disconnects, run the same command again. Finished trials are skipped.
+  `--method grid` and `--method random` can also be run in separate sessions.
+
+Outputs in `output_dir`:
+
+| File | Content |
+|---|---|
+| `grid_results.csv`, `random_results.csv` | one row per trial: lr, wd, metrics, training time |
+| `comparison.csv` / `comparison.json` | per method: best macro F1 and its config, number of trials, total time, trials and time needed to reach the best |
+| `tuning_comparison.png` | best-so-far score vs trials and vs time, plus the tried configurations |
+
+
+```bash
+python -m src.cli gradcam --task classification \
+    --checkpoint path/to/Fine-Tuning/best_model.pth \
+    --output-dir outputs/gradcam/fine_tuning --num-correct 8 --num-incorrect 8
+```
+
+Runs the model on the original 1,198-image validation split and saves, under
+`outputs/gradcam/...`:
+
+- `correct/` – Grad-CAM for correctly classified images,
+- `incorrect/` – Grad-CAM for the predicted class, plus a second figure for the
+  true class (`*_cam-for-true.png`) to show why the model went wrong,
+- `gradcam_summary.csv` – true and predicted species for every figure.
+
+The target layer is the last convolutional block (`layer4[-1]` for ResNet18).
+
+### Adding a new model (e.g. the scratch CNN)
+
+Models are accessed only through `src/models/registry.py`. A model must take
+`[B, 3, 224, 224]` and return raw logits `[B, 200]`. To plug one in:
+
+```python
+register_model("scratch_cnn", ModelSpec(
+    builder=create_scratch_cnn,                     # (num_classes, mode, pretrained) -> nn.Module
+    gradcam_layer=lambda m: m.<last_conv_block>,
+    normalization="scratch",                         # uses src/data/transforms.py
+))
+```
+
+Prediction, checkpoint loading and Grad-CAM then work without further changes.
+
+### Tests
+
+```bash
+python -m pytest tests -v
+```
+
+The tests use random weights, fake data and a fake training function, so they run
+offline on a CPU without checkpoints.
