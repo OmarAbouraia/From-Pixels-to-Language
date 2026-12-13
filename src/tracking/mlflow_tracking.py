@@ -34,6 +34,15 @@ PARAM_KEYS = {"model_name", "mode", "learning_rate", "weight_decay", "batch_size
 SMALL_ARTIFACTS = {".csv", ".json", ".png", ".yaml", ".txt"}
 DB_NAME = "mlflow.db"
 
+def _dispose_mlflow_store():
+    """Close MLflow's SQLAlchemy connection pool."""
+    from mlflow.tracking._tracking_service.utils import _get_store
+
+    store = _get_store()
+    engine = getattr(store, "engine", None)
+
+    if engine is not None:
+        engine.dispose()
 
 def _read_json(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
@@ -149,6 +158,8 @@ def log_runs(root, tracking_dir, experiment="classification", run_name_prefix=""
             print(f"tracked: {run_name}")
 
         shutil.copy2(local_db, tracking_dir / DB_NAME)
+        # Close SQLite connections before TemporaryDirectory cleanup.
+        _dispose_mlflow_store()
 
     print(f"\n{len(logged)} new run(s) logged to {tracking_dir / DB_NAME}")
     return logged
@@ -204,4 +215,6 @@ def export_summary(tracking_dir, experiment="classification", output_dir=None):
         writer.writeheader()
         writer.writerows(rows)
     print(f"Exported {len(rows)} runs to {output_dir}")
+     # Release SQLite connections before the temporary directory is removed.
+    _dispose_mlflow_store()
     return rows
