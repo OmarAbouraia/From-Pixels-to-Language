@@ -8,6 +8,8 @@ from .registry import (
     register_model,
 )
 
+from .visual_encoder import VisualEncoder
+
 __all__ = [
     "ModelSpec",
     "available_models",
@@ -16,4 +18,5 @@ __all__ = [
     "get_model_spec",
     "load_classifier",
     "register_model",
+    "VisualEncoder",
 ]
