@@ -1,0 +1,5 @@
+# Milestone 2 - Shared Configuration
+
+encoder:
+  checkpoint_path: checkpoints/finetuning_best_model.pth
+  input_size: 224
