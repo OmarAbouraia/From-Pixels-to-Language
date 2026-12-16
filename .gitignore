@@ -259,3 +259,8 @@ outputs/cnn_v3/*
 !outputs/cnn_v3/*.csv
 !outputs/cnn_v3/*.json
 !outputs/cnn_v3/*.md
+
+# Allow the captioning vocabulary (built from train captions only)
+!outputs/captioning/
+outputs/captioning/*
+!outputs/captioning/vocab.json
