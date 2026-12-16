@@ -1,10 +1,12 @@
 """Milestone 2 image captioning package.
 
 Vocabulary names are imported eagerly and have no torch dependency. Dataset
-names are loaded lazily on first access, so ``import src.captioning.vocabulary``
-does not import torch or datasets.
+and evaluation names are loaded lazily on first access, so
+``import src.captioning.vocabulary`` does not import torch, datasets, nltk,
+or rouge-score.
 """
 
+from importlib import import_module
 from typing import Any
 
 from .vocabulary import (
@@ -35,12 +37,25 @@ _DATASET_EXPORTS = (
     "load_captioning_config",
 )
 
+_EVALUATE_EXPORTS = (
+    "METRIC_CONFIG",
+    "compute_bleu",
+    "compute_rouge_l",
+    "evaluate_captions",
+    "evaluate_loader",
+    "normalize_for_metrics",
+    "save_examples",
+)
+
+_LAZY_MODULES = {
+    **{name: ".dataset" for name in _DATASET_EXPORTS},
+    **{name: ".evaluate" for name in _EVALUATE_EXPORTS},
+}
+
 
 def __getattr__(name: str) -> Any:
-    if name in _DATASET_EXPORTS:
-        from . import dataset
-
-        return getattr(dataset, name)
+    if name in _LAZY_MODULES:
+        return getattr(import_module(_LAZY_MODULES[name], __name__), name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
@@ -62,4 +77,5 @@ __all__ = [
     "split_captions",
     "tokenize",
     *_DATASET_EXPORTS,
+    *_EVALUATE_EXPORTS,
 ]
