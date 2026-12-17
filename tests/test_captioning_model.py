@@ -8,7 +8,7 @@ from PIL import Image
 from torch.utils.data import DataLoader, Dataset
 
 from src.captioning.dataset import collate_captions
-from src.captioning.decoder import AttentionLSTMDecoder, ShowTellDecoder
+from src.captioning.decoder import AttentionLSTMDecoder, ShowTellDecoder, _CaptionDecoder
 from src.captioning.inference import caption_image, caption_with_attention, load_captioning_model
 from src.captioning.model import CaptioningModel, build_captioning_model
 from src.captioning.train import (
@@ -361,16 +361,22 @@ def test_train_logs_once_to_mlflow(tmp_path, vocab, encoder_file):
 
 def test_train_config_file_and_overrides():
     config = load_train_config("configs/captioning_train.yaml")
-    assert config["decoder"] == "attention" and config["run_name"] == "captioning_attention"
+    assert config["decoder"] == "attention" and config["run_name"] == "captioning_attention_v2"
+    assert config["selection_metric"] == "val_loss" and config["lr_scheduler"]["monitor"] == "val_loss"
+    assert config["epochs"] == 30 and config["lr_scheduler"]["factor"] == 0.5 and config["lr_scheduler"]["patience"] == 2
     assert (config["embed_dim"], config["hidden_dim"], config["attention_dim"], config["dropout"]) == (256, 512, 256, 0.5)
     assert config["learning_rate"] == pytest.approx(4e-4) and config["patience"] == 5 and config["alpha_c"] == 1.0
     config = load_train_config("configs/captioning_train.yaml", {"decoder": "show_tell", "epochs": 3, "output_dir": None})
-    assert config["run_name"] == "captioning_show_tell" and config["epochs"] == 3
+    assert config["run_name"] == "captioning_show_tell_v2" and config["epochs"] == 3
     assert config["output_dir"] == "outputs/captioning/runs"
     with pytest.raises(ValueError):
         load_train_config(None, {"learning_rat": 1.0})
     with pytest.raises(ValueError):
         load_train_config(None, {"decoder": "gru"})
+    with pytest.raises(ValueError):
+        load_train_config(None, {"selection_metric": "bleu_4"})
+    with pytest.raises(ValueError):
+        load_train_config(None, {"min_delta": -0.1})
 
 
 # --- inference --------------------------------------------------------------
@@ -392,3 +398,195 @@ def test_caption_image_and_attention_maps(tmp_path, vocab):
     assert torch.allclose(maps.sum(dim=(1, 2)), torch.ones(len(words)))
     with pytest.raises(ValueError):
         caption_with_attention(small_model("show_tell", len(vocab)), vocab, image)
+
+
+# --- beam search length penalty ---------------------------------------------
+
+
+class FixedProbabilityDecoder(_CaptionDecoder):
+    """Next-token probabilities depend only on the previous token (ids: START=2, END=3, a=4, b=5)."""
+
+    def __init__(self):
+        super().__init__()
+        table = torch.full((6, 6), 1e-9)
+        table[START_ID, END_ID], table[START_ID, 4] = 0.5, 0.5   # [START, END]: log p = -0.69 (1 token)
+        table[4, END_ID], table[4, 5] = 0.6, 0.4                 # [START, a, END]: log p = -1.20 (2 tokens)
+        table[5, END_ID] = 1.0
+        self.register_buffer("log_table", table.log())
+
+    def init_state(self, features):
+        return (torch.zeros(features.size(0), 1),)
+
+    def step(self, tokens, state):
+        return self.log_table[tokens], state, None
+
+
+def test_length_penalty_changes_only_the_final_choice():
+    decoder = FixedProbabilityDecoder()
+    features = torch.zeros(1, 1)
+    # Raw score prefers the short caption; per-token score (alpha = 1) prefers the longer one.
+    assert decoder.generate(features, max_len=6, beam_size=2) == [[START_ID, END_ID]]
+    assert decoder.generate(features, max_len=6, beam_size=2, length_penalty=0.0) == [[START_ID, END_ID]]
+    assert decoder.generate(features, max_len=6, beam_size=2, length_penalty=1.0) == [[START_ID, 4, END_ID]]
+    with pytest.raises(ValueError):
+        decoder.generate(features, beam_size=2, length_penalty=-0.5)
+
+
+@pytest.mark.parametrize("name", ["show_tell", "attention"])
+def test_length_penalty_zero_matches_default_output(name):
+    torch.manual_seed(3)
+    decoder = decoders()[name].eval()
+    features = features_for(name, batch=4)
+    default = decoder.generate(features, max_len=10, beam_size=3)
+    assert decoder.generate(features, max_len=10, beam_size=3, length_penalty=0.0) == default
+    assert decoder.generate(features, max_len=10, beam_size=1, length_penalty=2.0) == decoder._greedy(features, 10, START_ID, END_ID)
+
+
+# --- round 2: model selection, early stopping, run folders ------------------
+
+
+def scripted_validation(monkeypatch, val_losses, ciders):
+    """Replace validation with fixed per-epoch numbers (training still runs for real)."""
+    import src.captioning.train as train_module
+
+    calls = iter(range(len(val_losses)))
+
+    def fake_validate(model, loader, vocab, device, config, train_captions=None, max_batches=None):
+        i = next(calls)
+        return {"val_loss": val_losses[i], "cider": ciders[i], "bleu_4": 0.1, "distinct_captions": 3 + i}, []
+
+    monkeypatch.setattr(train_module, "validate", fake_validate)
+
+
+def test_is_improvement():
+    from src.captioning.train import is_improvement
+
+    assert is_improvement(5.0, None, "min") and is_improvement(0.0, None, "max")
+    assert is_improvement(2.0, 2.5, "min") and not is_improvement(2.5, 2.5, "min")
+    assert not is_improvement(2.45, 2.5, "min", min_delta=0.1) and is_improvement(2.35, 2.5, "min", min_delta=0.1)
+    assert is_improvement(0.6, 0.5, "max") and not is_improvement(0.55, 0.5, "max", min_delta=0.1)
+
+
+def test_selection_by_val_loss_picks_lowest_loss_epoch_and_keeps_best_cider(tmp_path, vocab, encoder_file, monkeypatch):
+    scripted_validation(monkeypatch, val_losses=[3.0, 2.5, 2.6, 2.4, 2.45], ciders=[0.5, 0.3, 0.9, 0.2, 0.1])
+    config = tiny_config(tmp_path, epochs=5, patience=5)
+    summary = train(config, loaders=fake_loaders(vocab), encoder_checkpoint=encoder_file)
+    run_dir = tmp_path / "captioning_attention"
+    assert summary["selection_metric"] == "val_loss"
+    assert summary["best_epoch"] == 4 and summary["best_val_loss"] == 2.4 and summary["best_val_cider"] == 0.2
+    assert summary["best_cider_epoch"] == 3 and summary["best_cider"] == 0.9
+    assert load_checkpoint(run_dir / "best.pt")["epoch"] == 4
+    assert load_checkpoint(run_dir / "best_cider.pt")["epoch"] == 3
+    assert load_checkpoint(run_dir / "last.pt")["epoch"] == 5
+
+
+def test_selection_by_cider_is_still_available(tmp_path, vocab, encoder_file, monkeypatch):
+    scripted_validation(monkeypatch, val_losses=[3.0, 2.5, 2.6], ciders=[0.5, 0.3, 0.9])
+    summary = train(tiny_config(tmp_path, epochs=3, selection_metric="cider", lr_scheduler={"monitor": "cider"}),
+                    loaders=fake_loaders(vocab), encoder_checkpoint=encoder_file)
+    assert summary["best_epoch"] == 3 and summary["best_cider_epoch"] == 3
+
+
+def test_early_stopping_follows_the_selection_metric(tmp_path, vocab, encoder_file, monkeypatch):
+    # val loss keeps improving while CIDEr-D drops after epoch 1 (round 1 stopped such a run early).
+    losses, ciders = [3.0, 2.9, 2.8, 2.7, 2.6], [0.9, 0.5, 0.4, 0.3, 0.2]
+    scripted_validation(monkeypatch, losses, ciders)
+    summary = train(tiny_config(tmp_path / "loss", epochs=5, patience=2), loaders=fake_loaders(vocab), encoder_checkpoint=encoder_file)
+    assert summary["epochs_trained"] == 5 and summary["best_epoch"] == 5
+
+    scripted_validation(monkeypatch, losses, ciders)
+    summary = train(tiny_config(tmp_path / "cider", epochs=5, patience=2, selection_metric="cider"),
+                    loaders=fake_loaders(vocab), encoder_checkpoint=encoder_file)
+    assert summary["epochs_trained"] == 3 and summary["best_epoch"] == 1
+
+
+def test_min_delta_counts_small_gains_as_no_improvement(tmp_path, vocab, encoder_file, monkeypatch):
+    scripted_validation(monkeypatch, [3.0, 2.9995, 2.999, 2.0], [0.1] * 4)
+    summary = train(tiny_config(tmp_path, epochs=4, patience=2, min_delta=0.01), loaders=fake_loaders(vocab),
+                    encoder_checkpoint=encoder_file)
+    assert summary["epochs_trained"] == 3 and summary["best_epoch"] == 1  # stopped before the real gain at epoch 4
+
+
+def test_resume_rejects_a_different_selection_metric(tmp_path, vocab, encoder_file):
+    config = tiny_config(tmp_path, selection_metric="cider", lr_scheduler={"monitor": "cider"})
+    train(config, loaders=fake_loaders(vocab), encoder_checkpoint=encoder_file)
+    config = tiny_config(tmp_path, epochs=2)  # val_loss
+    with pytest.raises(ValueError, match="selection_metric"):
+        train(config, resume=True, loaders=fake_loaders(vocab), encoder_checkpoint=encoder_file)
+
+
+def test_round2_runs_never_touch_round1_runs(tmp_path, vocab, encoder_file):
+    round1 = tmp_path / "captioning_attention"
+    round1.mkdir()
+    (round1 / "last.pt").write_bytes(b"round-1 checkpoint")
+    (round1 / "best.pt").write_bytes(b"round-1 best")
+
+    config = tiny_config(tmp_path, run_suffix="_v2")
+    assert config["run_name"] == "captioning_attention_v2"
+    train(config, loaders=fake_loaders(vocab), encoder_checkpoint=encoder_file)
+    assert (tmp_path / "captioning_attention_v2" / "best.pt").is_file()
+    assert (round1 / "last.pt").read_bytes() == b"round-1 checkpoint"
+    assert (round1 / "best.pt").read_bytes() == b"round-1 best"
+    assert sorted(p.name for p in round1.iterdir()) == ["best.pt", "last.pt"]
+
+    with pytest.raises(FileExistsError):  # pointing a run at an existing folder without --resume
+        train(tiny_config(tmp_path, run_name="captioning_attention"), loaders=fake_loaders(vocab),
+              encoder_checkpoint=encoder_file)
+    assert (round1 / "last.pt").read_bytes() == b"round-1 checkpoint"
+
+
+# --- round 2: decoding selection ---------------------------------------------
+
+
+def test_choose_decoding_best_cider_among_diverse_settings():
+    from src.captioning.inference import choose_decoding
+
+    rows = [
+        {"beam_size": 1, "length_penalty": 0.0, "cider": 0.40, "distinct_captions_ratio": 0.15},
+        {"beam_size": 3, "length_penalty": 0.0, "cider": 0.60, "distinct_captions_ratio": 0.005},  # collapsed
+        {"beam_size": 3, "length_penalty": 0.7, "cider": 0.45, "distinct_captions_ratio": 0.10},   # exactly at the floor
+    ]
+    chosen = choose_decoding(rows)
+    assert (chosen["beam_size"], chosen["length_penalty"]) == (3, 0.7)
+    assert "best val CIDEr-D" in chosen["reason"]
+    assert choose_decoding(rows, min_distinct_ratio=0.12)["beam_size"] == 1
+
+
+def test_choose_decoding_falls_back_to_highest_ratio():
+    from src.captioning.inference import choose_decoding
+
+    rows = [
+        {"beam_size": 1, "length_penalty": 0.0, "cider": 0.30, "distinct_captions_ratio": 0.08},
+        {"beam_size": 3, "length_penalty": 0.0, "cider": 0.60, "distinct_captions_ratio": 0.01},
+        {"beam_size": 3, "length_penalty": 0.7, "cider": 0.35, "distinct_captions_ratio": 0.08},
+    ]
+    chosen = choose_decoding(rows)
+    assert (chosen["beam_size"], chosen["length_penalty"]) == (3, 0.7)  # tie on ratio -> higher CIDEr-D
+    assert "highest ratio" in chosen["reason"]
+    with pytest.raises(ValueError):
+        choose_decoding([])
+
+
+def test_select_decoding_scores_val_then_test_once(tmp_path, vocab, encoder_file, monkeypatch):
+    import src.captioning.dataset as dataset_module
+    import src.captioning.inference as inference
+
+    encoder_config = tmp_path / "milestone_2.yaml"
+    encoder_config.write_text(f"encoder:\n  checkpoint_path: {encoder_file.as_posix()}\n", encoding="utf-8")
+    config = tiny_config(tmp_path, encoder_config=str(encoder_config))
+    train(config, loaders=fake_loaders(vocab), encoder_checkpoint=encoder_file)
+    checkpoint = tmp_path / "captioning_attention" / "best.pt"
+
+    loader = fake_loaders(vocab)[0]
+    monkeypatch.setattr(dataset_module, "create_captioning_loaders", lambda data_config: (loader, loader, loader, vocab))
+    result = inference.select_decoding(checkpoint)
+
+    assert [(r["beam_size"], r["length_penalty"]) for r in result["val"]] == [(1, 0.0), (3, 0.0), (3, 0.7)]
+    expected = inference.choose_decoding(result["val"])
+    assert result["chosen"]["beam_size"] == expected["beam_size"]
+    assert result["chosen"]["length_penalty"] == expected["length_penalty"]
+    assert {"cider", "grounding_gap", "distinct_captions"} <= set(result["test"])
+    saved = json.loads((checkpoint.parent / "decoding_selection.json").read_text(encoding="utf-8"))
+    assert saved["chosen"] == result["chosen"] and saved["rule"]["min_distinct_ratio"] == 0.10
+    assert len(list(checkpoint.parent.glob("val_*_metrics.json"))) == 3
+    assert len(list(checkpoint.parent.glob("test_*_metrics.json"))) == 1  # test is evaluated once

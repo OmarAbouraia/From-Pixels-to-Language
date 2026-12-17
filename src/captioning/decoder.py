@@ -18,7 +18,9 @@ Interface (both decoders):
   list of token IDs per image: it starts with ``<START>``, ends with ``<END>``
   if one was produced, and has at most ``max_len`` IDs (the vocabulary's
   ``max_len`` also counts ``<START>`` and ``<END>``). ``beam_size=1`` is
-  greedy decoding, larger values use beam search.
+  greedy decoding, larger values use beam search. ``length_penalty`` (alpha,
+  default 0) only affects beam search: the finished beam with the best
+  ``sum log p / n**alpha`` is returned, ``n`` = generated tokens after ``<START>``.
 
 Both decoders implement ``init_state(features)`` and ``step(tokens, state)``,
 and generation is shared. A state is a tuple of tensors whose first dimension
@@ -55,15 +57,18 @@ class _CaptionDecoder(nn.Module):
         start_id: int = START_ID,
         end_id: int = END_ID,
         beam_size: int = 1,
+        length_penalty: float = 0.0,
     ) -> list[list[int]]:
         if max_len < 2:
             raise ValueError("max_len must be at least 2 (<START> plus one token).")
         if beam_size < 1:
             raise ValueError("beam_size must be at least 1.")
+        if length_penalty < 0:
+            raise ValueError("length_penalty must be >= 0.")
         if beam_size == 1:
             return self._greedy(features, max_len, start_id, end_id)
         return [
-            self._beam_search(features[i : i + 1], max_len, start_id, end_id, beam_size)
+            self._beam_search(features[i : i + 1], max_len, start_id, end_id, beam_size, length_penalty)
             for i in range(features.size(0))
         ]
 
@@ -85,12 +90,20 @@ class _CaptionDecoder(nn.Module):
         return sequences
 
     def _beam_search(
-        self, features: torch.Tensor, max_len: int, start_id: int, end_id: int, beam_size: int
+        self,
+        features: torch.Tensor,
+        max_len: int,
+        start_id: int,
+        end_id: int,
+        beam_size: int,
+        length_penalty: float = 0.0,
     ) -> list[int]:
         """Beam search for one image (``features`` has batch size 1).
 
-        Scores are summed log-probabilities. A beam that emits ``<END>`` or
-        reaches ``max_len`` is complete; the best complete beam is returned.
+        Beams are ranked by summed log-probabilities. A beam that emits
+        ``<END>`` or reaches ``max_len`` is complete; the complete beam with
+        the best ``score / n**length_penalty`` is returned (``n`` = tokens
+        after ``<START>``; ``length_penalty=0`` keeps the raw score).
         """
         state = self.init_state(features)
         sequences = [[start_id]]
@@ -121,7 +134,7 @@ class _CaptionDecoder(nn.Module):
             sequences = alive_sequences
             scores = torch.tensor(alive_scores, device=features.device)
 
-        return max(completed, key=lambda item: item[0])[1]
+        return max(completed, key=lambda item: item[0] / (len(item[1]) - 1) ** length_penalty)[1]
 
 
 class ShowTellDecoder(_CaptionDecoder):

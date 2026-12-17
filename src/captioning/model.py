@@ -66,9 +66,11 @@ class CaptioningModel(nn.Module):
         start_id: int = START_ID,
         end_id: int = END_ID,
         beam_size: int = 1,
+        length_penalty: float = 0.0,
     ) -> list[list[int]]:
         return self.decoder.generate(
-            self.extract_features(images), max_len=max_len, start_id=start_id, end_id=end_id, beam_size=beam_size
+            self.extract_features(images), max_len=max_len, start_id=start_id, end_id=end_id,
+            beam_size=beam_size, length_penalty=length_penalty,
         )
 
     def trainable_parameters(self) -> list[nn.Parameter]:

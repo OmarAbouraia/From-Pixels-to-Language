@@ -22,12 +22,17 @@ dropout: 0.5
 learning_rate: 4.0e-4     # Adam
 grad_clip: 5.0            # max gradient norm
 alpha_c: 1.0              # lambda of the doubly stochastic attention regularisation (attention only)
-epochs: 30
+epochs: 30                # maximum epochs
 batch_size: 32
 num_workers: 2
-patience: 5               # early stopping: epochs without a better val CIDEr-D
-lr_scheduler:             # ReduceLROnPlateau on val CIDEr-D
+# Round 2: select by validation loss. Round 1 selected by CIDEr-D, which picked epochs whose
+# captions had collapsed to a template (see docs/Milestone_2/captioning_report_section.md).
+selection_metric: val_loss   # val_loss | cider: decides best.pt and early stopping; best_cider.pt is always kept
+min_delta: 0.001             # an epoch improves only if it beats the best by more than this (metric units)
+patience: 5                  # early stopping: epochs without improvement of selection_metric
+lr_scheduler:                # ReduceLROnPlateau
   enabled: true
+  monitor: val_loss          # val_loss | cider
   factor: 0.5
   patience: 2
 amp: true                 # mixed precision, used only on CUDA
@@ -38,7 +43,8 @@ beam_size: 3
 
 # Outputs: checkpoints, history.json and curves go to <output_dir>/<run_name>/
 output_dir: outputs/captioning/runs
-run_name: null            # null -> captioning_<decoder>
+run_name: null            # null -> captioning_<decoder><run_suffix>
+run_suffix: _v2           # round 2: new folders; round-1 runs (captioning_<decoder>) are never touched
 tracking:
   enabled: true           # MLflow, logged once at the end of training
   dir: null               # null -> <output_dir>/mlflow

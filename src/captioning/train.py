@@ -6,12 +6,19 @@
 Each epoch: teacher-forced training (cross-entropy that ignores ``<PAD>``,
 plus the doubly stochastic attention regularisation for the attention
 decoder), validation loss, greedy generation on the whole validation split,
-and ``evaluate_captions`` (BLEU-1..4, ROUGE-L, CIDEr-D, diversity). The best
-epoch is chosen by validation CIDEr-D.
+and ``evaluate_captions`` (BLEU-1..4, ROUGE-L, CIDEr-D, diversity).
+
+Model selection and early stopping follow ``selection_metric``: ``val_loss``
+(default, lower is better) or ``cider`` (higher is better). An epoch counts as
+an improvement only if it beats the best value by more than ``min_delta``.
+Round 1 selected by CIDEr-D and picked epochs where the captions had collapsed
+to a template, which CIDEr-D on CUB rewards; see
+``docs/Milestone_2/captioning_report_section.md``.
 
 Files in ``<output_dir>/<run_name>/``: ``last.pt`` (every epoch, for
-``--resume``), ``best.pt``, ``history.json``, ``curves.png``,
-``summary.json``. The run is logged to MLflow once, at the end.
+``--resume``), ``best.pt`` (best ``selection_metric``), ``best_cider.pt``
+(best validation CIDEr-D, kept for reference), ``history.json``,
+``curves.png``, ``summary.json``. The run is logged to MLflow once, at the end.
 """
 
 from __future__ import annotations
@@ -54,12 +61,15 @@ DEFAULTS: dict[str, Any] = {
     "batch_size": 32,
     "num_workers": 2,
     "patience": 5,
-    "lr_scheduler": {"enabled": True, "factor": 0.5, "patience": 2},
+    "selection_metric": "val_loss",
+    "min_delta": 0.0,
+    "lr_scheduler": {"enabled": True, "monitor": "val_loss", "factor": 0.5, "patience": 2},
     "amp": True,
     "seed": 42,
     "beam_size": 3,
     "output_dir": "outputs/captioning/runs",
     "run_name": None,
+    "run_suffix": "",
     "tracking": {"enabled": True, "dir": None, "experiment": "captioning"},
 }
 
@@ -95,9 +105,26 @@ def load_train_config(path: str | Path | None = None, overrides: Mapping[str, An
                 config[key] = value
     if config["decoder"] not in ("attention", "show_tell"):
         raise ValueError(f"decoder must be 'attention' or 'show_tell', got {config['decoder']!r}")
+    if config["selection_metric"] not in SELECTION_METRICS:
+        raise ValueError(f"selection_metric must be one of {sorted(SELECTION_METRICS)}, got {config['selection_metric']!r}")
+    if config["lr_scheduler"]["monitor"] not in SELECTION_METRICS:
+        raise ValueError(f"lr_scheduler.monitor must be one of {sorted(SELECTION_METRICS)}")
+    if config["min_delta"] < 0:
+        raise ValueError("min_delta must be >= 0.")
     if config["run_name"] is None:
-        config["run_name"] = f"captioning_{config['decoder']}"
+        config["run_name"] = f"captioning_{config['decoder']}{config['run_suffix']}"
     return config
+
+
+# selection metric -> (history key, "min" or "max")
+SELECTION_METRICS = {"val_loss": ("val_loss", "min"), "cider": ("cider", "max")}
+
+
+def is_improvement(value: float, best: float | None, mode: str, min_delta: float = 0.0) -> bool:
+    """True if ``value`` beats ``best`` by more than ``min_delta`` (``best=None``: always)."""
+    if best is None:
+        return True
+    return value < best - min_delta if mode == "min" else value > best + min_delta
 
 
 def encoder_checkpoint_path(config: Mapping[str, Any]) -> Path:
@@ -275,8 +302,11 @@ def checkpoint_state(
         "optimizer_state_dict": optimizer.state_dict(),
         "scaler_state_dict": scaler.state_dict(),
         "scheduler_state_dict": scheduler.state_dict() if scheduler is not None else None,
+        "selection_metric": config["selection_metric"],
         "best_score": progress["best_score"],
         "best_epoch": progress["best_epoch"],
+        "best_cider": progress.get("best_cider"),
+        "best_cider_epoch": progress.get("best_cider_epoch", 0),
         "epochs_without_improvement": progress["epochs_without_improvement"],
         "history": list(progress["history"]),
         "config": dict(config),
@@ -288,36 +318,46 @@ def checkpoint_state(
 # ---------------------------------------------------------------------------
 # Outputs: history, curves, MLflow.
 # ---------------------------------------------------------------------------
-def save_history(run_dir: Path, history: Sequence[Mapping[str, Any]]) -> None:
+def save_history(run_dir: Path, history: Sequence[Mapping[str, Any]], selected_epoch: int | None = None) -> None:
     (run_dir / "history.json").write_text(json.dumps(list(history), indent=2) + "\n", encoding="utf-8")
     if history:
-        plot_curves(history, run_dir / "curves.png")
+        plot_curves(history, run_dir / "curves.png", selected_epoch)
 
 
-def plot_curves(history: Sequence[Mapping[str, Any]], path: Path) -> None:
+def plot_curves(history: Sequence[Mapping[str, Any]], path: Path, selected_epoch: int | None = None) -> None:
+    """Loss, validation CIDEr-D and distinct validation captions per epoch; the selected epoch is a dashed line."""
     import matplotlib
 
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-
-    epochs = [row["epoch"] for row in history]
-    best = max(history, key=lambda row: row["cider"])
-    fig, (loss_axis, cider_axis) = plt.subplots(1, 2, figsize=(11, 4))
-    loss_axis.plot(epochs, [row["train_loss"] for row in history], marker="o", markersize=4, linewidth=2, color="#2a6fdb", label="train")
-    loss_axis.plot(epochs, [row["val_loss"] for row in history], marker="o", markersize=4, linewidth=2, color="#e07b00", label="validation")
-    loss_axis.set(title="Cross-entropy per token", xlabel="Epoch", ylabel="Loss")
-    loss_axis.legend(frameon=False)
-    cider_axis.plot(epochs, [row["cider"] for row in history], marker="o", markersize=4, linewidth=2, color="#2a6fdb")
-    cider_axis.scatter([best["epoch"]], [best["cider"]], s=80, facecolors="none", edgecolors="#222222", linewidths=1.5, zorder=3)
-    cider_axis.annotate(f"best {best['cider']:.3f} (epoch {best['epoch']})", (best["epoch"], best["cider"]),
-                        textcoords="offset points", xytext=(0, -18), ha="center", fontsize=9)
-    cider_axis.set(title="Validation CIDEr-D (greedy)", xlabel="Epoch", ylabel="CIDEr-D")
     from matplotlib.ticker import MaxNLocator
 
-    for axis in (loss_axis, cider_axis):
+    epochs = [row["epoch"] for row in history]
+    best_cider = max(history, key=lambda row: row["cider"])
+    style = {"marker": "o", "markersize": 4, "linewidth": 2}
+    fig, (loss_axis, cider_axis, distinct_axis) = plt.subplots(1, 3, figsize=(15, 4))
+    loss_axis.plot(epochs, [row["train_loss"] for row in history], color="#2a6fdb", label="train", **style)
+    loss_axis.plot(epochs, [row["val_loss"] for row in history], color="#e07b00", label="validation", **style)
+    loss_axis.set(title="Cross-entropy per token", xlabel="Epoch", ylabel="Loss")
+    loss_axis.legend(frameon=False)
+    cider_axis.plot(epochs, [row["cider"] for row in history], color="#2a6fdb", **style)
+    cider_axis.scatter([best_cider["epoch"]], [best_cider["cider"]], s=80, facecolors="none", edgecolors="#222222",
+                       linewidths=1.5, zorder=3)
+    cider_axis.annotate(f"best {best_cider['cider']:.3f} (epoch {best_cider['epoch']})",
+                        (best_cider["epoch"], best_cider["cider"]), textcoords="offset points", xytext=(0, -18),
+                        ha="center", fontsize=9)
+    cider_axis.set(title="Validation CIDEr-D (greedy)", xlabel="Epoch", ylabel="CIDEr-D")
+    distinct_axis.plot(epochs, [row["distinct_captions"] for row in history], color="#2a6fdb", **style)
+    distinct_axis.set(title="Distinct validation captions (greedy)", xlabel="Epoch", ylabel="Captions")
+    for axis in (loss_axis, cider_axis, distinct_axis):
+        if selected_epoch:
+            axis.axvline(selected_epoch, color="#666666", linestyle="--", linewidth=1)
         axis.xaxis.set_major_locator(MaxNLocator(integer=True))
         axis.grid(alpha=0.25)
         axis.spines[["top", "right"]].set_visible(False)
+    if selected_epoch:
+        loss_axis.annotate(f"selected (epoch {selected_epoch})", (selected_epoch, 1), xycoords=("data", "axes fraction"),
+                           xytext=(4, -12), textcoords="offset points", fontsize=9, color="#444444")
     fig.tight_layout()
     fig.savefig(path, dpi=120)
     plt.close(fig)
@@ -412,7 +452,7 @@ def train(
     set_seed(config["seed"])
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     run_dir = run_directory(config)
-    last_path, best_path = run_dir / "last.pt", run_dir / "best.pt"
+    last_path, best_path, best_cider_path = run_dir / "last.pt", run_dir / "best.pt", run_dir / "best_cider.pt"
     if not resume and last_path.exists():
         raise FileExistsError(f"{last_path} exists. Use --resume to continue it, or choose another run_name/output_dir.")
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -439,11 +479,14 @@ def train(
     scaler = torch.amp.GradScaler("cuda", enabled=config["amp"] and device.type == "cuda")
     scheduler = None
     if config["lr_scheduler"]["enabled"]:
+        monitor_key, monitor_mode = SELECTION_METRICS[config["lr_scheduler"]["monitor"]]
         scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
-            optimizer, mode="max", factor=config["lr_scheduler"]["factor"], patience=config["lr_scheduler"]["patience"]
+            optimizer, mode=monitor_mode, factor=config["lr_scheduler"]["factor"], patience=config["lr_scheduler"]["patience"]
         )
+    selection_key, selection_mode = SELECTION_METRICS[config["selection_metric"]]
 
-    progress: dict[str, Any] = {"best_score": float("-inf"), "best_epoch": 0, "epochs_without_improvement": 0, "history": []}
+    progress: dict[str, Any] = {"best_score": None, "best_epoch": 0, "best_cider": None, "best_cider_epoch": 0,
+                                "epochs_without_improvement": 0, "history": []}
     start_epoch = 1
     if resume:
         if not last_path.exists():
@@ -452,6 +495,9 @@ def train(
         for key in MODEL_KEYS:
             if checkpoint["config"][key] != config[key]:
                 raise ValueError(f"Cannot resume: {key} is {checkpoint['config'][key]!r} in last.pt but {config[key]!r} now.")
+        stored_metric = checkpoint.get("selection_metric", "cider")  # round-1 checkpoints selected by CIDEr-D
+        if stored_metric != config["selection_metric"]:
+            raise ValueError(f"Cannot resume: last.pt selects by {stored_metric!r} but selection_metric is {config['selection_metric']!r}.")
         if Vocabulary.from_dict(checkpoint["vocab"]) != vocab:
             raise ValueError("Cannot resume: the vocabulary differs from the one in last.pt.")
         model.decoder.load_state_dict(checkpoint["decoder_state_dict"])
@@ -459,11 +505,12 @@ def train(
         scaler.load_state_dict(checkpoint["scaler_state_dict"])
         if scheduler is not None and checkpoint["scheduler_state_dict"] is not None:
             scheduler.load_state_dict(checkpoint["scheduler_state_dict"])
-        for key in ("best_score", "best_epoch", "epochs_without_improvement", "history"):
-            progress[key] = checkpoint[key]
+        for key in progress:
+            progress[key] = checkpoint.get(key, progress[key])
         start_epoch = checkpoint["epoch"] + 1
         set_seed(config["seed"] + start_epoch)  # different random captions/augmentations than epoch 1
-        print(f"Resumed from {last_path} at epoch {checkpoint['epoch']} (best CIDEr-D {progress['best_score']:.4f}).")
+        print(f"Resumed from {last_path} at epoch {checkpoint['epoch']} "
+              f"(best {config['selection_metric']} {progress['best_score']} at epoch {progress['best_epoch']}).")
 
     print(f"Training {config['decoder']} on {device}; {sum(p.numel() for p in model.trainable_parameters()):,} trainable parameters.")
     for epoch in range(start_epoch, config["epochs"] + 1):
@@ -472,41 +519,50 @@ def train(
         started = time.time()
         train_metrics = train_one_epoch(model, train_loader, optimizer, scaler, device, config, max_batches)
         val_metrics, _ = validate(model, val_loader, vocab, device, config, train_captions, max_batches)
-        score = val_metrics["cider"]
         if scheduler is not None:
-            scheduler.step(score)
+            scheduler.step(val_metrics[monitor_key])
 
         row = {"epoch": epoch, **train_metrics, **val_metrics,
                "lr": optimizer.param_groups[0]["lr"], "epoch_seconds": time.time() - started}
         progress["history"].append(row)
-        improved = score > progress["best_score"]
+        improved = is_improvement(val_metrics[selection_key], progress["best_score"], selection_mode, config["min_delta"])
         if improved:
-            progress.update(best_score=score, best_epoch=epoch, epochs_without_improvement=0)
+            progress.update(best_score=val_metrics[selection_key], best_epoch=epoch, epochs_without_improvement=0)
         else:
             progress["epochs_without_improvement"] += 1
+        best_cider = is_improvement(val_metrics["cider"], progress["best_cider"], "max")
+        if best_cider:
+            progress.update(best_cider=val_metrics["cider"], best_cider_epoch=epoch)
         state = checkpoint_state(model, optimizer, scaler, scheduler, epoch, progress, config, vocab, encoder_info)
         if improved:
             save_checkpoint(best_path, state)
+        if best_cider:
+            save_checkpoint(best_cider_path, state)
         save_checkpoint(last_path, state)
-        save_history(run_dir, progress["history"])
+        save_history(run_dir, progress["history"], progress["best_epoch"])
         print(
-            f"epoch {epoch:3d} | train {row['train_loss']:.4f} | val {row['val_loss']:.4f} | "
-            f"BLEU-4 {row['bleu_4']:.4f} | CIDEr-D {score:.4f}{' *' if improved else ''} | "
-            f"distinct {row['distinct_captions']} | {row['epoch_seconds']:.0f}s"
+            f"epoch {epoch:3d} | train {row['train_loss']:.4f} | val {row['val_loss']:.4f}{' *' if improved else '  '} | "
+            f"BLEU-4 {row['bleu_4']:.4f} | CIDEr-D {row['cider']:.4f}{' c' if best_cider else '  '} | "
+            f"distinct {row['distinct_captions']} | lr {row['lr']:.1e} | {row['epoch_seconds']:.0f}s"
         )
 
     if progress["epochs_without_improvement"] >= config["patience"]:
-        print(f"Early stopping: no better val CIDEr-D for {config['patience']} epochs.")
+        print(f"Early stopping: no better val {config['selection_metric']} (by more than {config['min_delta']}) "
+              f"for {config['patience']} epochs.")
     best_row = next((row for row in progress["history"] if row["epoch"] == progress["best_epoch"]), {})
     summary = {
         "decoder": config["decoder"],
         "run_name": config["run_name"],
+        "selection_metric": config["selection_metric"],
         "epochs_trained": len(progress["history"]),
         "best_epoch": progress["best_epoch"],
-        "best_val_cider": progress["best_score"],
-        **{f"best_val_{key}": best_row[key] for key in ("bleu_1", "bleu_4", "rouge_l") if key in best_row},
         "best_val_loss": best_row.get("val_loss"),
+        "best_val_cider": best_row.get("cider"),
+        **{f"best_val_{key}": best_row[key] for key in ("bleu_1", "bleu_4", "rouge_l", "distinct_captions") if key in best_row},
+        "best_cider_epoch": progress.get("best_cider_epoch", 0),
+        "best_cider": progress.get("best_cider"),
         "best_checkpoint": str(best_path),
+        "best_cider_checkpoint": str(best_cider_path),
         "last_checkpoint": str(last_path),
     }
     (run_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
