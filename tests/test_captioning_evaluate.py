@@ -8,6 +8,8 @@ import torch
 from src.captioning.evaluate import (
     METRIC_CONFIG,
     compute_bleu,
+    compute_cider,
+    compute_diversity,
     compute_rouge_l,
     evaluate_captions,
     evaluate_loader,
@@ -17,7 +19,10 @@ from src.captioning.evaluate import (
 from src.captioning.vocabulary import PAD_ID, Vocabulary
 
 CAPTION = "a small bird with a red belly and black wings."
-METRIC_KEYS = {"bleu_1", "bleu_2", "bleu_3", "bleu_4", "rouge_l", "n_samples"}
+DIVERSITY_KEYS = {
+    "distinct_captions", "distinct_captions_ratio", "distinct_1", "distinct_2", "vocab_used", "avg_length",
+}
+METRIC_KEYS = {"bleu_1", "bleu_2", "bleu_3", "bleu_4", "rouge_l", "cider", "n_samples"} | DIVERSITY_KEYS
 
 
 # --- normalization ----------------------------------------------------------
@@ -264,3 +269,117 @@ def test_evaluate_names_are_exported_from_package():
     assert captioning.evaluate_captions is evaluate_captions
     assert captioning.evaluate_loader is evaluate_loader
     assert captioning.METRIC_CONFIG is METRIC_CONFIG
+
+
+# --- CIDEr-D ----------------------------------------------------------------
+
+THREE_CAPTIONS = [
+    "a red bird with black wings",
+    "a small blue bird with a short beak",
+    "a large white sea bird",
+]
+
+
+def test_cider_identical_is_positive_and_above_mismatched():
+    references = [[caption] for caption in THREE_CAPTIONS]
+    identical = compute_cider(THREE_CAPTIONS, references)["cider"]
+    rotated = compute_cider(THREE_CAPTIONS[1:] + THREE_CAPTIONS[:1], references)["cider"]
+    assert identical > 0.0
+    assert identical > rotated
+
+
+def test_cider_uses_metric_normalization():
+    references = [[caption] for caption in THREE_CAPTIONS]
+    variants = ["A red bird, with black wings!", "<START> a small blue bird with a short beak . <END>", "A LARGE white sea-bird"]
+    expected = compute_cider(THREE_CAPTIONS, references)["cider"]
+    # "sea-bird" splits into "sea bird" like the reference "sea bird".
+    assert compute_cider(variants, references)["cider"] == pytest.approx(expected)
+
+
+def test_cider_single_image_is_zero_because_idf_comes_from_the_split():
+    assert compute_cider([CAPTION], [[CAPTION]])["cider"] == 0.0
+
+
+def test_cider_validates_inputs():
+    with pytest.raises(ValueError, match="hypotheses"):
+        compute_cider([CAPTION, CAPTION], [[CAPTION]])
+    with pytest.raises(ValueError, match="empty"):
+        compute_cider([CAPTION], [[]])
+
+
+# --- diversity --------------------------------------------------------------
+
+
+def test_constant_caption_has_one_distinct_caption():
+    hypotheses = ["this bird has a white belly."] * 4
+    scores = compute_diversity(hypotheses)
+    assert scores["distinct_captions"] == 1
+    assert scores["distinct_captions_ratio"] == pytest.approx(1 / 4)
+    assert scores["distinct_1"] == pytest.approx(6 / 24)
+    assert scores["distinct_2"] == pytest.approx(5 / 20)
+    assert scores["vocab_used"] == 6
+    assert scores["avg_length"] == pytest.approx(6.0)
+    assert "novelty" not in scores
+
+
+def test_diversity_hand_computed_values():
+    scores = compute_diversity(["a red bird", "a blue bird ."])
+    assert scores == {
+        "distinct_captions": 2,
+        "distinct_captions_ratio": 1.0,
+        "distinct_1": pytest.approx(4 / 6),
+        "distinct_2": 1.0,
+        "vocab_used": 4,
+        "avg_length": 3.0,
+    }
+
+
+def test_vocab_used_excludes_unk_and_empty_captions_are_handled():
+    assert compute_diversity(["a <UNK> bird"])["vocab_used"] == 2
+    empty = compute_diversity(["", "<START> <END>"])
+    assert empty["distinct_1"] == empty["distinct_2"] == empty["avg_length"] == 0.0
+    assert empty["distinct_captions"] == 1
+
+
+def test_novelty_zero_when_copying_training_captions():
+    train = ["This bird has a white belly.", "a red bird"]
+    assert compute_diversity(["this bird has a white belly", "A RED bird!"], train)["novelty"] == 0.0
+    assert compute_diversity(["a purple bird", "a red bird"], train)["novelty"] == pytest.approx(0.5)
+    assert compute_diversity(["a purple bird"], iter(train))["novelty"] == 1.0
+
+
+def test_diversity_validates_inputs():
+    with pytest.raises(ValueError):
+        compute_diversity([])
+    with pytest.raises(TypeError):
+        compute_diversity("a red bird")
+    with pytest.raises(TypeError):
+        compute_diversity(["a red bird"], train_captions="a red bird")
+
+
+def test_evaluate_captions_includes_cider_diversity_and_optional_novelty():
+    references = [[caption] for caption in THREE_CAPTIONS]
+    without = evaluate_captions(THREE_CAPTIONS, references)
+    assert set(without) == METRIC_KEYS
+    assert without["cider"] == pytest.approx(compute_cider(THREE_CAPTIONS, references)["cider"])
+
+    with_train = evaluate_captions(THREE_CAPTIONS, references, train_captions=THREE_CAPTIONS[:1])
+    assert set(with_train) == METRIC_KEYS | {"novelty"}
+    assert with_train["novelty"] == pytest.approx(2 / 3)
+
+
+def test_evaluate_loader_passes_train_captions(vocab, loader):
+    generate, _ = perfect_generator(vocab, loader)
+    train_captions = [c for refs in REFERENCES for c in refs]
+    metrics, _ = evaluate_loader(generate, loader, vocab, train_captions=train_captions)
+    assert metrics["novelty"] == 0.0
+    assert metrics["distinct_captions"] == 3
+    assert metrics["cider"] > 0.0
+
+
+def test_new_metric_names_are_exported_from_package():
+    import src.captioning as captioning
+
+    assert captioning.compute_cider is compute_cider
+    assert captioning.compute_diversity is compute_diversity
+    assert set(METRIC_CONFIG) == {"normalization", "bleu", "rouge_l", "cider", "diversity"}

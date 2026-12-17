@@ -1,4 +1,4 @@
-"""Caption evaluation: corpus BLEU-1..4 and ROUGE-L.
+"""Caption evaluation: corpus BLEU-1..4, ROUGE-L, CIDEr-D, and caption diversity.
 
 Metric configuration (report this together with any scores):
 
@@ -34,7 +34,30 @@ Metric configuration (report this together with any scores):
   the maximum F1 (``fmeasure``) over its references. Reported value: the
   mean over hypotheses.
 
-* All scores are in ``[0, 1]``.
+* **CIDEr-D**: ``pycocoevalcap.cider.cider.Cider`` (pure Python, no Java)
+  with its defaults ``n=4`` and ``sigma=6``, fed the normalized tokens joined
+  by spaces for both hypotheses and references. It is the coco-caption
+  CIDEr-D: TF-IDF weighted n-grams of orders 1..4, clipped counts, a Gaussian
+  length penalty, scaled by 10, averaged over images. **IDF comes from the
+  references of the evaluated set itself**, so scores are only comparable on
+  the same split, and a single image always scores 0. Unlike BLEU, n-grams
+  that occur in the references of most images (``"this bird has"``) get
+  little weight. This is **not** enough to defeat CUB's templates: a single
+  frequent training caption reused for every image still outscores human
+  captions on validation (see ``docs/Milestone_2/captioning_data_contract.md``),
+  so always report the diversity metrics as well.
+
+* **Diversity** (:func:`compute_diversity`, on the normalized tokens):
+  ``distinct_captions`` (count) and ``distinct_captions_ratio`` (count / N);
+  ``distinct_1`` / ``distinct_2``: unique unigrams / bigrams divided by
+  their total count over all hypotheses; ``vocab_used``: distinct generated
+  words, ``<UNK>`` excluded; ``avg_length``: mean tokens per caption;
+  ``novelty`` (only when training captions are given): the fraction of
+  generated captions that do not appear verbatim among the normalized
+  training captions.
+
+* BLEU, ROUGE-L, and the ratios are in ``[0, 1]``; CIDEr-D is in ``[0, 10]``
+  (typically below 2 for real models).
 """
 
 from __future__ import annotations
@@ -49,6 +72,7 @@ from typing import Any
 
 import torch
 from nltk.translate.bleu_score import SmoothingFunction, corpus_bleu
+from pycocoevalcap.cider.cider import Cider
 from rouge_score import rouge_scorer
 
 from .vocabulary import END_TOKEN, PAD_TOKEN, START_TOKEN, UNK_TOKEN, Vocabulary, tokenize
@@ -62,6 +86,11 @@ METRIC_CONFIG: dict[str, Any] = {
     ),
     "bleu": "nltk corpus_bleu, cumulative BLEU-1..4, uniform weights, all references, no smoothing by default",
     "rouge_l": "rouge-score rougeL F1, whitespace tokenizer on normalized tokens, no stemming, max over references, mean over hypotheses",
+    "cider": "pycocoevalcap Cider (CIDEr-D, n=4, sigma=6, x10) on normalized tokens; IDF from the evaluated split's references",
+    "diversity": (
+        "on normalized tokens: distinct captions (count, ratio), distinct-1/2 (unique/total n-grams), "
+        "vocab_used (excl. <UNK>), avg_length; novelty = fraction not verbatim in normalized train captions"
+    ),
 }
 
 _DROPPED_SPECIALS = {PAD_TOKEN, START_TOKEN, END_TOKEN}
@@ -193,20 +222,93 @@ def compute_rouge_l(
     return {"rouge_l": total / len(hypotheses)}
 
 
+def compute_cider(
+    hypotheses: Sequence[str],
+    references: Sequence[Sequence[str]],
+) -> dict[str, float]:
+    """CIDEr-D over the evaluated set (coco-caption implementation).
+
+    IDF is computed from ``references`` themselves, so evaluate a whole split
+    at once; a single image always scores 0.
+
+    Returns:
+        ``{"cider": ...}``.
+    """
+    _validate(hypotheses, references)
+    gts = {i: [" ".join(normalize_for_metrics(r)) for r in refs] for i, refs in enumerate(references)}
+    res = {i: [" ".join(normalize_for_metrics(h))] for i, h in enumerate(hypotheses)}
+    score, _ = Cider().compute_score(gts, res)
+    return {"cider": float(score)}
+
+
+def compute_diversity(
+    hypotheses: Sequence[str],
+    train_captions: Iterable[str] | None = None,
+) -> dict[str, float | int]:
+    """Diversity statistics of generated captions (on normalized tokens).
+
+    Args:
+        hypotheses: Generated captions.
+        train_captions: Raw training captions. If given, ``novelty`` is added.
+
+    Returns:
+        ``distinct_captions``, ``distinct_captions_ratio``, ``distinct_1``,
+        ``distinct_2``, ``vocab_used``, ``avg_length``, and optionally
+        ``novelty`` (fraction of generated captions not found verbatim among
+        the normalized training captions).
+    """
+    if isinstance(hypotheses, str) or not isinstance(hypotheses, Sequence):
+        raise TypeError("hypotheses must be a list of strings.")
+    if not hypotheses:
+        raise ValueError("At least one hypothesis is required.")
+    if isinstance(train_captions, str):
+        raise TypeError("train_captions must be a list of strings, not a single string.")
+
+    token_lists = [normalize_for_metrics(h) for h in hypotheses]
+    captions = [" ".join(tokens) for tokens in token_lists]
+    unigrams = [t for tokens in token_lists for t in tokens]
+    bigrams = [pair for tokens in token_lists for pair in zip(tokens, tokens[1:])]
+    n = len(hypotheses)
+    n_distinct = len(set(captions))
+
+    result: dict[str, float | int] = {
+        "distinct_captions": n_distinct,
+        "distinct_captions_ratio": n_distinct / n,
+        "distinct_1": len(set(unigrams)) / len(unigrams) if unigrams else 0.0,
+        "distinct_2": len(set(bigrams)) / len(bigrams) if bigrams else 0.0,
+        "vocab_used": len({t for t in unigrams if t != UNK_TOKEN}),
+        "avg_length": len(unigrams) / n,
+    }
+    if train_captions is not None:
+        seen = {" ".join(normalize_for_metrics(c)) for c in train_captions}
+        result["novelty"] = sum(caption not in seen for caption in captions) / n
+    return result
+
+
 def evaluate_captions(
     hypotheses: Sequence[str],
     references: Sequence[Sequence[str]],
     smoothing: str | None = None,
+    train_captions: Iterable[str] | None = None,
 ) -> dict[str, float | int]:
-    """Compute BLEU-1..4 and ROUGE-L for aligned hypotheses and references.
+    """Compute all caption metrics for aligned hypotheses and references.
+
+    Args:
+        hypotheses: One generated caption per image.
+        references: All reference captions per image.
+        smoothing: Passed to :func:`compute_bleu`.
+        train_captions: Raw training captions; enables ``novelty``.
 
     Returns:
-        ``{"bleu_1", "bleu_2", "bleu_3", "bleu_4", "rouge_l", "n_samples"}``.
+        ``bleu_1..bleu_4``, ``rouge_l``, ``cider``, the diversity keys from
+        :func:`compute_diversity`, and ``n_samples``.
     """
     _validate(hypotheses, references)
     return {
         **compute_bleu(hypotheses, references, smoothing=smoothing),
         **compute_rouge_l(hypotheses, references),
+        **compute_cider(hypotheses, references),
+        **compute_diversity(hypotheses, train_captions=train_captions),
         "n_samples": len(hypotheses),
     }
 
@@ -222,6 +324,7 @@ def evaluate_loader(
     vocab: Vocabulary,
     max_batches: int | None = None,
     smoothing: str | None = None,
+    train_captions: Iterable[str] | None = None,
 ) -> tuple[dict[str, float | int], list[dict[str, Any]]]:
     """Generate captions for a captioning loader and score them.
 
@@ -239,6 +342,7 @@ def evaluate_loader(
         vocab: The vocabulary the model was trained with.
         max_batches: Stop after this many batches (``None`` = all).
         smoothing: Passed to :func:`compute_bleu`.
+        train_captions: Raw training captions; enables the ``novelty`` metric.
 
     Returns:
         ``(metrics, records)`` where each record is
@@ -271,6 +375,7 @@ def evaluate_loader(
         [r["generated"] for r in records],
         [r["references"] for r in records],
         smoothing=smoothing,
+        train_captions=train_captions,
     )
     return metrics, records
 

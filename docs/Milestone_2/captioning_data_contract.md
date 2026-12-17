@@ -120,18 +120,26 @@ Read the checkpoint path from `configs/milestone_2.yaml` (`encoder.checkpoint_pa
 
 ```python
 from src.captioning import evaluate_loader, evaluate_captions, save_examples, METRIC_CONFIG
+from src.captioning.vocabulary import split_captions
 
 def generate_fn(images):           # images: [B, 3, 224, 224] on CPU
     images = images.to(device)
     return greedy_decode(model, images, max_len=vocab.max_len)   # B sequences of token IDs
 
-metrics, records = evaluate_loader(generate_fn, val_loader, vocab)          # runs under torch.no_grad()
-# metrics = {"bleu_1", "bleu_2", "bleu_3", "bleu_4", "rouge_l", "n_samples"}
+# Raw training captions enable the "novelty" metric (reads only the text column).
+descriptions = list(train_loader.dataset.dataset["description"])
+train_captions = [c for i in train_loader.dataset.indices for c in split_captions(descriptions[i])]
+
+metrics, records = evaluate_loader(generate_fn, val_loader, vocab, train_captions=train_captions)
+# metrics: bleu_1..bleu_4, rouge_l, cider, distinct_captions, distinct_captions_ratio,
+#          distinct_1, distinct_2, vocab_used, avg_length, novelty, n_samples
 save_examples(records, "outputs/captioning/val_examples.json", n=20, seed=42)
 
 # Or, with already-decoded strings:
-evaluate_captions(hypotheses: list[str], references: list[list[str]])
+evaluate_captions(hypotheses, references, train_captions=None)
 ```
+
+Evaluate a **whole split in one call**: CIDEr-D's IDF is computed from that split's references, so per-batch CIDEr values cannot be averaged, and a single image always scores 0.
 
 **What `generate_fn` must return:** `B` token-ID sequences, as `list[list[int]]` or a `[B, L]` tensor. Each sequence may start with `<START>` and may be padded. Decoding stops at the first `<END>`.
 
@@ -139,16 +147,24 @@ evaluate_captions(hypotheses: list[str], references: list[list[str]])
 - **Normalization.** Drop `<PAD>/<START>/<END>`, keep `<UNK>` (it never matches a reference), tokenize with the same `candidate_a_v2` tokenizer, and drop punctuation-only tokens. References are not mapped through the vocabulary.
 - **BLEU.** NLTK `corpus_bleu`, corpus level, cumulative BLEU-1..4 with uniform weights, all references per image, no smoothing.
 - **ROUGE-L.** `rouge-score` ROUGE-L F1 on the same tokens, no stemming. The best score over each image's references, then the mean over images.
+- **CIDEr-D.** `pycocoevalcap` `Cider` (pure Python, no Java), the coco-caption CIDEr-D: n=4, σ=6, clipped TF-IDF n-grams, scaled ×10, on the same tokens. IDF comes from the evaluated split's references.
+- **Diversity.** `distinct_captions` (count and ratio to N); `distinct_1`/`distinct_2` = unique ÷ total unigrams/bigrams; `vocab_used` = distinct generated words excluding `<UNK>`; `avg_length` in tokens; `novelty` = fraction of generated captions **not** found verbatim among the normalized training captions.
 
-**Validation baselines** (1,198 images). Compare model scores against all of them:
+**Validation baselines** (1,198 images; every hypothesis scored against references 2–10, so the rows are comparable). Report the model next to these:
 
-| Baseline | BLEU-1 | BLEU-2 | BLEU-3 | BLEU-4 | ROUGE-L |
-|---|---|---|---|---|---|
-| Human: reference 1 vs references 2–10 | 0.733 | 0.525 | 0.355 | 0.232 | 0.462 |
-| Same caption for every image: "this bird has a white belly and black wings" (10 refs) | 0.785 | 0.672 | 0.555 | 0.449 | 0.571 |
-| Most frequent training caption for every image: "this bird has wings that are brown and has a white belly" (10 refs) | 0.876 | 0.772 | 0.672 | **0.572** | **0.698** |
+| Baseline | BLEU-1 | BLEU-4 | ROUGE-L | CIDEr-D | Distinct captions | Distinct-2 | Vocab used | Novelty |
+|---|---|---|---|---|---|---|---|---|
+| Human: reference 1 of the **same** image | 0.733 | 0.232 | 0.462 | 0.228 | 1,197 (99.9%) | 0.241 | 857 | 98.6% |
+| Human: reference 1 of a **random other** image | 0.634 | 0.133 | 0.401 | 0.062 | 1,197 (99.9%) | 0.241 | 857 | 98.6% |
+| Fixed "this bird has a white belly and black wings" | 0.773 | 0.434 | 0.566 | 0.147 | 1 (0.08%) | 0.001 | 9 | 100% |
+| Most frequent train caption "this bird has wings that are brown and has a white belly" | **0.870** | **0.568** | **0.697** | **0.418** | 1 (0.08%) | 0.001 | 11 | 0% |
 
-⚠️ **A single generic caption beats the human baseline.** CUB captions are highly templated, and with 10 references some reference nearly always shares the template. High BLEU/ROUGE-L on its own therefore does not show image-specific captioning. Always report the constant-caption baseline next to the model, and check diversity as well, for example the number of distinct generated captions and the qualitative examples.
+### Why BLEU alone is misleading on CUB
+
+- **CUB captions are templated.** 62% of validation images have a reference starting "this bird has wings that are …", and 7.4% contain the exact sentence "this bird has wings that are brown and has a white belly". One sentence repeated for every image gets the **best BLEU, ROUGE-L, and CIDEr-D in the table**, ahead of real human captions. It beats the human caption on 61.7% of individual images by CIDEr-D.
+- **CIDEr-D helps but is not enough.** It does rank humans above the hand-picked fixed caption (0.228 vs 0.147), and it is the only metric that clearly punishes captions from the wrong image (0.062). But the most frequent template still wins (0.418), because it matches many references word for word.
+- **Diversity separates them immediately.** Humans write 1,197 different captions with 857 distinct words. A constant baseline has 1 caption, distinct-2 ≈ 0.001, and novelty 0% (copied from training) or 100% (invented, yet identical for every image).
+- **Report together:** BLEU-1..4, ROUGE-L, CIDEr-D, `distinct_captions`/`distinct_2`/`vocab_used`/`novelty`, the constant-caption rows above, and qualitative examples (`save_examples`). A model that scores like the bottom row with `distinct_captions` near 1 has collapsed to a template, whatever its BLEU.
 
 ---
 

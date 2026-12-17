@@ -40,6 +40,8 @@ _DATASET_EXPORTS = (
 _EVALUATE_EXPORTS = (
     "METRIC_CONFIG",
     "compute_bleu",
+    "compute_cider",
+    "compute_diversity",
     "compute_rouge_l",
     "evaluate_captions",
     "evaluate_loader",

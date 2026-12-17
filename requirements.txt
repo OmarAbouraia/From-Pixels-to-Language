@@ -14,3 +14,4 @@ mlflow>=2.10
 pytest>=7.4
 nltk>=3.8
 rouge-score>=0.1.2
+pycocoevalcap>=1.2
