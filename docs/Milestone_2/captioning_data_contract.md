@@ -148,6 +148,7 @@ Evaluate a **whole split in one call**: CIDEr-D's IDF is computed from that spli
 - **BLEU.** NLTK `corpus_bleu`, corpus level, cumulative BLEU-1..4 with uniform weights, all references per image, no smoothing.
 - **ROUGE-L.** `rouge-score` ROUGE-L F1 on the same tokens, no stemming. The best score over each image's references, then the mean over images.
 - **CIDEr-D.** `pycocoevalcap` `Cider` (pure Python, no Java), the coco-caption CIDEr-D: n=4, σ=6, clipped TF-IDF n-grams, scaled ×10, on the same tokens. IDF comes from the evaluated split's references.
+- **Grounding gap.** `compute_grounding_gap(hypotheses, references, seed=42)` returns `cider_matched`, `cider_shuffled`, and `grounding_gap = cider_matched - cider_shuffled`. The shuffled run pairs each image with another image's references (a seeded derangement: no image keeps its own), with the same IDF. A gap near 0 means the captions do not depend on the image; a constant caption scores exactly 0. Call it separately on a whole split; it is not part of `evaluate_captions`.
 - **Diversity.** `distinct_captions` (count and ratio to N); `distinct_1`/`distinct_2` = unique ÷ total unigrams/bigrams; `vocab_used` = distinct generated words excluding `<UNK>`; `avg_length` in tokens; `novelty` = fraction of generated captions **not** found verbatim among the normalized training captions.
 
 **Validation baselines** (1,198 images; every hypothesis scored against references 2–10, so the rows are comparable). Report the model next to these:

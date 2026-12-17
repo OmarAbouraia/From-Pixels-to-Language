@@ -10,6 +10,7 @@ from src.captioning.evaluate import (
     compute_bleu,
     compute_cider,
     compute_diversity,
+    compute_grounding_gap,
     compute_rouge_l,
     evaluate_captions,
     evaluate_loader,
@@ -383,3 +384,25 @@ def test_new_metric_names_are_exported_from_package():
     assert captioning.compute_cider is compute_cider
     assert captioning.compute_diversity is compute_diversity
     assert set(METRIC_CONFIG) == {"normalization", "bleu", "rouge_l", "cider", "diversity"}
+
+
+# --- grounding gap ----------------------------------------------------------
+
+
+def test_grounding_gap_positive_for_identical_captions():
+    references = [[caption] for caption in THREE_CAPTIONS]
+    result = compute_grounding_gap(THREE_CAPTIONS, references, seed=42)
+    assert set(result) == {"cider_matched", "cider_shuffled", "grounding_gap"}
+    assert result["cider_matched"] == pytest.approx(compute_cider(THREE_CAPTIONS, references)["cider"])
+    assert result["grounding_gap"] == pytest.approx(result["cider_matched"] - result["cider_shuffled"])
+    assert result["grounding_gap"] > 0.0
+    assert compute_grounding_gap(THREE_CAPTIONS, references, seed=42) == result  # seeded
+
+
+def test_grounding_gap_about_zero_for_constant_caption():
+    references = [[caption] for caption in THREE_CAPTIONS]
+    constant = ["a small bird with black wings"] * len(THREE_CAPTIONS)
+    result = compute_grounding_gap(constant, references, seed=42)
+    assert result["cider_matched"] > 0.0
+    assert result["grounding_gap"] <= 1e-9
+    assert result["grounding_gap"] == pytest.approx(0.0, abs=1e-9)

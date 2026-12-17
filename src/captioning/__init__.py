@@ -42,6 +42,7 @@ _EVALUATE_EXPORTS = (
     "compute_bleu",
     "compute_cider",
     "compute_diversity",
+    "compute_grounding_gap",
     "compute_rouge_l",
     "evaluate_captions",
     "evaluate_loader",

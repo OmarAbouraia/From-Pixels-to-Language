@@ -47,6 +47,11 @@ Metric configuration (report this together with any scores):
   captions on validation (see ``docs/Milestone_2/captioning_data_contract.md``),
   so always report the diversity metrics as well.
 
+* **Grounding gap** (:func:`compute_grounding_gap`): CIDEr-D with the correct
+  references minus CIDEr-D with references shuffled across images (seeded
+  derangement). About 0 means the captions do not depend on the image.
+  Not part of :func:`evaluate_captions`; call it separately on a whole split.
+
 * **Diversity** (:func:`compute_diversity`, on the normalized tokens):
   ``distinct_captions`` (count) and ``distinct_captions_ratio`` (count / N);
   ``distinct_1`` / ``distinct_2``: unique unigrams / bigrams divided by
@@ -239,6 +244,57 @@ def compute_cider(
     res = {i: [" ".join(normalize_for_metrics(h))] for i, h in enumerate(hypotheses)}
     score, _ = Cider().compute_score(gts, res)
     return {"cider": float(score)}
+
+
+def _derangement(n: int, seed: int) -> list[int]:
+    """Seeded random permutation of ``range(n)`` with no fixed point (Sattolo's algorithm)."""
+    rng = random.Random(seed)
+    order = list(range(n))
+    for i in range(n - 1, 0, -1):
+        j = rng.randrange(i)  # j < i, so the result is a single n-cycle
+        order[i], order[j] = order[j], order[i]
+    return order
+
+
+def compute_grounding_gap(
+    hypotheses: Sequence[str],
+    references: Sequence[Sequence[str]],
+    seed: int = 42,
+) -> dict[str, float]:
+    """How much CIDEr-D depends on the captions matching *their own* image.
+
+    Scores CIDEr-D twice: with the correct references, and with the references
+    shuffled across images by a seeded derangement (no image keeps its own
+    references). The shuffled run uses the same set of references, so its IDF
+    is identical and only the image-caption pairing changes.
+
+    A grounded model has a clearly positive ``grounding_gap``. A model that
+    ignores the image (e.g. emits one template for every image) has a gap of
+    about 0: a constant caption scores exactly the same under any pairing.
+
+    Args:
+        hypotheses: one generated caption per image.
+        references: the reference captions for each image, aligned with
+            ``hypotheses``. At least 2 images are needed.
+        seed: seed for the derangement.
+
+    Returns:
+        ``{"cider_matched", "cider_shuffled", "grounding_gap"}``, where
+        ``grounding_gap = cider_matched - cider_shuffled``.
+    """
+    _validate(hypotheses, references)
+    if len(hypotheses) < 2:
+        raise ValueError("compute_grounding_gap needs at least 2 images to shuffle references")
+    if isinstance(seed, bool) or not isinstance(seed, int):
+        raise TypeError(f"seed must be an int, got {type(seed).__name__}")
+    matched = compute_cider(hypotheses, references)["cider"]
+    order = _derangement(len(references), seed)
+    shuffled = compute_cider(hypotheses, [references[j] for j in order])["cider"]
+    return {
+        "cider_matched": matched,
+        "cider_shuffled": shuffled,
+        "grounding_gap": matched - shuffled,
+    }
 
 
 def compute_diversity(
