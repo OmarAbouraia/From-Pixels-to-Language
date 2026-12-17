@@ -278,3 +278,140 @@ python -m pytest tests -v
 
 The tests use random weights, fake data and a fake training function, so they run
 offline on a CPU without checkpoints.
+
+## 13. Milestone 2 — Captioning
+
+Image-to-text generation on CUB-200-2011: the frozen Milestone 1 ResNet18 encoder
+(`src/models/visual_encoder.py`) feeds an LSTM decoder that writes the caption one
+token at a time. Code: `src/captioning/`. Data contract (batch format, vocabulary,
+metrics, baselines): `docs/Milestone_2/captioning_data_contract.md`.
+
+Two decoders are trained and compared:
+
+| `--decoder` | Model | Encoder output used |
+|---|---|---|
+| `show_tell` | Show and Tell: the image initialises the LSTM state (baseline) | `pooled` `[B, 512]` |
+| `attention` | Show, Attend and Tell: additive attention over 7×7 regions at every word | `layer4` → `[B, 49, 512]` |
+
+### Setup
+
+```bash
+pip install -r requirements.txt
+```
+
+The encoder checkpoint (~130 MB) is **not** in Git. Download it from the Google Drive
+link in `docs/Milestone_2/milestone_2_team_setup_guide.md` and save it as
+`checkpoints/finetuning_best_model.pth` (the path in `configs/milestone_2.yaml`):
+
+```bash
+pip install gdown   # preinstalled on Colab
+gdown 1DZgXsHovLzdTBAbpgxAFTdhA7tBFCHrs -O checkpoints/finetuning_best_model.pth
+```
+
+Check its SHA-256. It must be
+`946CEC0EDFDA47A7FA4BCF8DF0533D2A4DDB693C26367C279E4F172323948250`:
+
+```bash
+sha256sum checkpoints/finetuning_best_model.pth                          # macOS/Linux
+Get-FileHash checkpoints/finetuning_best_model.pth -Algorithm SHA256     # Windows PowerShell
+```
+
+The trained decoders also record this hash and refuse to load with a different encoder.
+
+### Vocabulary
+
+`outputs/captioning/vocab.json` is tracked in Git (1,148 tokens, `min_freq=5`,
+`max_len=40` including `<START>`/`<END>`, built from the training captions only).
+The loaders rebuild it only if the file is missing. To inspect it:
+
+```bash
+python -c "from src.captioning import Vocabulary; v = Vocabulary.load('outputs/captioning/vocab.json'); print(len(v), v.itos[:12]); print(v.encode('A small red bird.'))"
+# 1148 ('<PAD>', '<UNK>', '<START>', '<END>', 'a', 'and', 'bird', ',', '.', 'with', 'has', 'black')
+# [2, 4, 18, 36, 6, 8, 3]
+```
+
+To rebuild it from the training captions and check that it matches the tracked file:
+
+```bash
+python - <<'EOF'
+import json
+from datasets import load_dataset
+from src.captioning import Vocabulary
+from src.captioning.dataset import build_vocabulary_from_train
+
+train_indices = json.load(open("outputs/eda/split_indices.json"))["train_indices"]
+vocab = build_vocabulary_from_train(load_dataset("Multimodal-Fatima/CUB_train", split="train"), train_indices)
+print(len(vocab), vocab == Vocabulary.load("outputs/captioning/vocab.json"))   # 1148 True
+EOF
+```
+
+### Train
+
+Settings are in `configs/captioning_train.yaml` (data settings stay in
+`configs/captioning.yaml`). Use a GPU: `Notebooks/Experiments/phase2_captioning_training_colab.ipynb`
+runs everything below on Colab (or Kaggle) and saves the runs to Google Drive.
+
+```bash
+# Attention decoder (Show, Attend and Tell)
+python -m src.cli train --task caption --config configs/captioning_train.yaml --decoder attention --output-dir outputs/captioning/runs
+
+# Show and Tell baseline
+python -m src.cli train --task caption --config configs/captioning_train.yaml --decoder show_tell --output-dir outputs/captioning/runs
+```
+
+Each run goes to `<output-dir>/captioning_<decoder>_v2/` (round 2; the round-1 runs in
+`captioning_<decoder>/` are never touched): `best.pt` (lowest validation loss),
+`best_cider.pt` (best validation CIDEr-D, for reference), `last.pt` (every epoch),
+`history.json`, `curves.png`, `summary.json`, and an MLflow run in
+`<output-dir>/mlflow/mlflow.db` (experiment `captioning`). Training stops early after
+5 epochs without a lower validation loss (`selection_metric`, `min_delta` in the
+config). An existing run is never overwritten.
+
+**Resume** after a disconnect (same command plus `--resume`):
+
+```bash
+python -m src.cli train --task caption --config configs/captioning_train.yaml --decoder attention --output-dir outputs/captioning/runs --resume
+```
+
+`--epochs`, `--batch-size`, `--learning-rate` and `--seed` override the config as for
+classification. The same commands are available as
+`python -m src.captioning.train --config ... [--decoder ...] [--resume] [--max-epochs N] [--output-dir ...]`.
+
+### Evaluate on val / test
+
+```bash
+python -m src.cli evaluate --task caption --checkpoint outputs/captioning/runs/captioning_attention_v2/best.pt --split val  --beam-size 3
+python -m src.cli evaluate --task caption --checkpoint outputs/captioning/runs/captioning_attention_v2/best.pt --split test --beam-size 3
+```
+
+**Choose the decoding on validation, then evaluate test once** (round 2):
+
+```bash
+python -m src.cli evaluate --task caption --checkpoint outputs/captioning/runs/captioning_attention_v2/best.pt --select-decoding
+```
+
+This scores greedy, beam 3, and beam 3 with length penalty 0.7 on val. It keeps the best
+CIDEr-D among the settings with at least 10% distinct captions (otherwise the most
+diverse one), evaluates test with it, and writes `decoding_selection.json` next to the
+checkpoint.
+
+Both commands report BLEU-1..4, ROUGE-L, CIDEr-D, diversity (distinct captions, distinct-2,
+vocabulary used, novelty) and the grounding gap. Next to the checkpoint it writes
+`<split>_beam3_metrics.json` and `<split>_beam3_examples.json` (20 random captions with
+their references). `--length-penalty 0.7` ranks finished beams by
+`log p / length**0.7` instead of the raw `log p` (default `0`).
+
+### Caption one image
+
+```bash
+python -m src.cli predict --task caption --checkpoint outputs/captioning/runs/captioning_attention_v2/best.pt --image path/to/bird.jpg --beam-size 3
+```
+
+### Tests
+
+```bash
+python -m pytest tests/test_captioning_vocabulary.py tests/test_captioning_dataset.py tests/test_captioning_evaluate.py tests/test_captioning_model.py tests/test_cli.py tests/test_cli_caption.py -q
+```
+
+They run offline on a CPU with random weights and tiny fake data, so no checkpoint or
+dataset download is needed.
