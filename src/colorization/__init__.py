@@ -25,9 +25,23 @@ _EVALUATE_EXPORTS = (
     "save_comparison_grid",
 )
 
+_MODEL_EXPORTS = (
+    "ColorizationDecoder",
+    "ColorizationModel",
+    "load_colorization_model",
+)
+
+_TRAIN_EXPORTS = (
+    "evaluate_test",
+    "load_colorization_config",
+    "run_colorization_experiment",
+)
+
 _LAZY_MODULES = {
     **{name: ".dataset" for name in _DATASET_EXPORTS},
     **{name: ".evaluate" for name in _EVALUATE_EXPORTS},
+    **{name: ".model" for name in _MODEL_EXPORTS},
+    **{name: ".train" for name in _TRAIN_EXPORTS},
 }
 
 
@@ -37,4 +51,4 @@ def __getattr__(name: str) -> Any:
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
-__all__ = [*_DATASET_EXPORTS, *_EVALUATE_EXPORTS]
+__all__ = [*_DATASET_EXPORTS, *_EVALUATE_EXPORTS, *_MODEL_EXPORTS, *_TRAIN_EXPORTS]

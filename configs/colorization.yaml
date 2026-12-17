@@ -1,0 +1,26 @@
+# Milestone 2 - Colorization training (owner: Hossam)
+# Encoder checkpoint and input size come from configs/milestone_2.yaml.
+# Any value here can be overridden on the command line, e.g.
+#   python -m src.colorization.train --mode finetune --epochs 20
+
+mode: frozen            # frozen (Experiment A) | finetune (Experiment B)
+epochs: 15
+batch_size: 32
+num_workers: 2
+seed: 42
+
+loss: l1                # l1 (matches the MAE metric) | mse
+decoder_lr: 0.001       # Adam LR for the decoder
+encoder_lr: 0.0001      # Adam LR for the encoder, only used in finetune mode
+weight_decay: 0.0
+scheduler: cosine       # cosine | none
+amp: true               # mixed precision on CUDA
+
+model:
+  decoder_channels: [256, 128, 64, 64]
+  final_channels: 32
+  input_skip: true      # concat grayscale input before the output head
+
+selection_metric: psnr  # best checkpoint by val PSNR (higher is better)
+output_dir: outputs/colorization
+num_grid_images: 8
