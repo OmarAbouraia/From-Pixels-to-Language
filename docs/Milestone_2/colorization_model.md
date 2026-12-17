@@ -65,10 +65,13 @@ Freezing uses `encoder.freeze()` / `encoder.unfreeze()` only (through `model.fre
 
 ## 5. Results
 
-To be filled in after the Colab runs.
-
 | Model | Val PSNR (dB) | Val MAE | Test PSNR (dB) | Test MAE |
 |---|---:|---:|---:|---:|
-| Grayscale copied to RGB (baseline) | 23.19 | 0.0582 | | |
-| Frozen encoder | | | | |
-| Fine-tuned encoder | | | | |
+| Grayscale copied to RGB (baseline) | 23.19 | 0.0582 | 23.12 | 0.0580 |
+| Frozen encoder (best epoch 14) | 24.44 | 0.0469 | – | – |
+| **Fine-tuned encoder (best epoch 12)** | **24.57** | **0.0463** | **24.40** | **0.0469** |
+
+- Both models beat the no-colour baseline; fine-tuning is slightly better (+0.13 dB val PSNR).
+- The fine-tuned model was chosen by validation PSNR; the test split was scored once, only for the final model.
+- Fine-tuning shows mild overfitting: train loss kept falling (0.038 at epoch 15) while val PSNR peaked at epoch 12.
+- Test scores are close to validation, so the model generalizes to unseen images.
