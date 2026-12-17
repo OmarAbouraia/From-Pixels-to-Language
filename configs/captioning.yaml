@@ -1,0 +1,17 @@
+# Milestone 2 - Captioning data pipeline
+# Used by src.captioning.dataset.create_captioning_loaders().
+# The encoder checkpoint path lives in configs/milestone_2.yaml (shared); do not repeat it here.
+# Relative paths resolve from the repository root.
+# min_freq, max_len and the special-token IDs are proposals pending team confirmation.
+
+train_dataset: Multimodal-Fatima/CUB_train   # train + validation images
+test_dataset: Multimodal-Fatima/CUB_test     # all records used as the test set
+split_file: outputs/eda/split_indices.json   # shared Phase 1 split. Do not regenerate.
+vocab_path: outputs/captioning/vocab.json    # built from train captions if missing
+
+min_freq: 5          # tokens seen fewer times in train captions become <UNK>
+max_len: 40          # includes <START> and <END>
+batch_size: 32
+num_workers: 2
+seed: 42             # seeds the train loader's shuffling generator
+image_size: 224      # must be 224: Phase 1 transforms resize to 224 x 224
