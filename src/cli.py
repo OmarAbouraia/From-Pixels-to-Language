@@ -7,11 +7,16 @@
     python -m src.cli tune    --task classification --config configs/tuning_fine_tuning.yaml --method both
     python -m src.cli track   --runs-dir <runs folder> --tracking-dir outputs/mlflow --export
 
+    python -m src.cli train    --task caption --config configs/captioning_train.yaml [--decoder show_tell] [--resume] [--output-dir DIR]
+    python -m src.cli predict  --task caption --checkpoint RUN/best.pt --image bird.jpg [--beam-size 3] [--length-penalty 0.0]
+    python -m src.cli evaluate --task caption --checkpoint RUN/best.pt --split test [--beam-size 3]
+    python -m src.cli evaluate --task caption --checkpoint RUN/best.pt --select-decoding
+
 Design choice: this file only parses arguments and dispatches. Training is
 delegated to the existing src.transfer_learning.train.run_experiment (not
 re-implemented), and model building/loading goes through src.models.
-Only the classification task exists for now; colorization and captioning
-add their own branches in Milestone 2.
+Captioning (Milestone 2) is a separate branch of train/predict/evaluate that
+delegates to src.captioning.train and src.captioning.inference.
 """
 
 import argparse
@@ -24,6 +29,9 @@ import torch
 from src.utils import set_seed
 
 TASKS = ["classification"]
+TASKS_WITH_CAPTION = ["classification", "caption"]    # train, predict, evaluate
+CAPTION_TRAIN_OVERRIDES = {"epochs": "epochs", "batch_size": "batch_size", "learning_rate": "learning_rate",
+                           "output_dir": "output_dir", "seed": "seed", "decoder": "decoder"}
 
 
 # ---------------------------------------------------------------------------
@@ -69,6 +77,10 @@ def get_val_loader(model_name: str, batch_size: int = 32, num_workers: int = 0):
 # ---------------------------------------------------------------------------
 
 def cmd_train(args) -> int:
+    if args.task == "caption":
+        return cmd_train_caption(args)
+    if args.decoder is not None or args.resume:
+        raise SystemExit("error: --decoder and --resume only apply to --task caption.")
     config = load_config(args.config)
     # Command-line flags override the config file.
     for key in ("epochs", "batch_size", "learning_rate", "weight_decay",
@@ -109,6 +121,8 @@ def cmd_train(args) -> int:
 
 
 def cmd_predict(args) -> int:
+    if args.task == "caption":
+        return cmd_predict_caption(args)
     from src.inference import load_class_names, predict_image
     from src.models import load_classifier
 
@@ -129,6 +143,10 @@ def cmd_predict(args) -> int:
 
 
 def cmd_evaluate(args) -> int:
+    if args.task == "caption":
+        return cmd_evaluate_caption(args)
+    if args.split is not None or args.select_decoding:
+        raise SystemExit("error: --split and --select-decoding only apply to --task caption.")
     from src.evaluation import evaluate_model, print_metrics
     from src.inference import load_class_names
     from src.models import load_classifier
@@ -142,6 +160,53 @@ def cmd_evaluate(args) -> int:
                              output_dir=args.output_dir, device=device,
                              extra_info=meta)
     print_metrics(metrics)
+    return 0
+
+
+def _reject_classification_only(args, names) -> None:
+    """Exit with an error if a classification-only flag was given with --task caption."""
+    given = [f"--{name.replace('_', '-')}" for name in names if getattr(args, name, None) is not None]
+    if given:
+        raise SystemExit(f"error: {', '.join(given)} only apply to --task classification.")
+
+
+def cmd_train_caption(args) -> int:
+    from src.captioning.train import load_train_config, train
+
+    _reject_classification_only(args, ["weight_decay"])
+    overrides = {key: getattr(args, attr) for attr, key in CAPTION_TRAIN_OVERRIDES.items()}
+    config = load_train_config(args.config, overrides)
+    print(f"Config: {args.config}")
+    print(json.dumps(config, indent=2))
+    summary = train(config, resume=args.resume)
+    print(json.dumps(summary, indent=2))
+    return 0
+
+
+def cmd_predict_caption(args) -> int:
+    from src.captioning.inference import caption_image, load_captioning_model
+
+    _reject_classification_only(args, ["class_names", "json"])
+    model, vocab = load_captioning_model(args.checkpoint, device=resolve_device(args.device))
+    caption = caption_image(model, vocab, args.image, beam_size=args.beam_size, length_penalty=args.length_penalty)
+    print(f"Image: {args.image}")
+    print(f"Caption: {caption}")
+    return 0
+
+
+def cmd_evaluate_caption(args) -> int:
+    from src.captioning.inference import evaluate_checkpoint, select_decoding
+
+    _reject_classification_only(args, ["class_names"])
+    if args.select_decoding:
+        if args.split is not None:
+            raise SystemExit("error: --select-decoding uses val to choose and then evaluates test; do not pass --split.")
+        result = select_decoding(args.checkpoint, min_distinct_ratio=args.min_distinct_ratio, output_dir=args.output_dir)
+        print(json.dumps({"chosen": result["chosen"], "test": result["test"]}, indent=2))
+        return 0
+    result = evaluate_checkpoint(args.checkpoint, split=args.split or "val", beam_size=args.beam_size,
+                                 output_dir=args.output_dir, length_penalty=args.length_penalty)
+    print(json.dumps(result["metrics"], indent=2))
     return 0
 
 
@@ -192,16 +257,21 @@ def build_parser() -> argparse.ArgumentParser:
                                      description="From Pixels to Language CLI")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    def add_model_args(p):
-        p.add_argument("--task", choices=TASKS, default="classification")
+    def add_model_args(p, tasks=TASKS):
+        p.add_argument("--task", choices=tasks, default="classification")
         p.add_argument("--checkpoint", required=True, help="Path to best_model.pth")
         p.add_argument("--model", default="resnet18", help="Registered model name")
         p.add_argument("--class-names", default=None,
                        help="Optional JSON list of species names (works offline)")
         p.add_argument("--device", default="auto", help="auto, cpu or cuda")
 
+    def add_caption_decoding_args(p):
+        p.add_argument("--beam-size", dest="beam_size", type=int, default=3, help="caption only")
+        p.add_argument("--length-penalty", dest="length_penalty", type=float, default=0.0,
+                       help="caption only: beam score / length**alpha (0 = off)")
+
     train = sub.add_parser("train", help="Train a model from a YAML config")
-    train.add_argument("--task", choices=TASKS, default="classification")
+    train.add_argument("--task", choices=TASKS_WITH_CAPTION, default="classification")
     train.add_argument("--config", required=True)
     train.add_argument("--epochs", type=int)
     train.add_argument("--batch-size", dest="batch_size", type=int)
@@ -209,23 +279,34 @@ def build_parser() -> argparse.ArgumentParser:
     train.add_argument("--weight-decay", dest="weight_decay", type=float)
     train.add_argument("--output-dir", dest="output_dir")
     train.add_argument("--seed", type=int)
+    train.add_argument("--decoder", choices=["attention", "show_tell"], help="caption only")
+    train.add_argument("--resume", action="store_true", help="caption only: continue from last.pt")
     train.set_defaults(func=cmd_train)
 
-    predict = sub.add_parser("predict", help="Predict the species of one image")
-    add_model_args(predict)
+    predict = sub.add_parser("predict", help="Predict the species of one image, or caption it (--task caption)")
+    add_model_args(predict, TASKS_WITH_CAPTION)
     predict.add_argument("--image", required=True)
     predict.add_argument("--top-k", type=int, default=5)
     predict.add_argument("--json", default=None, help="Also save results as JSON")
+    add_caption_decoding_args(predict)
     predict.set_defaults(func=cmd_predict)
 
     evaluate = sub.add_parser("evaluate",
-                              help="Metrics, confusion matrix and predictions on the validation split")
-    add_model_args(evaluate)
+                              help="Metrics, confusion matrix and predictions on the validation split "
+                                   "(--task caption: caption metrics on --split val|test)")
+    add_model_args(evaluate, TASKS_WITH_CAPTION)
     evaluate.add_argument("--output-dir", default=None,
                           help="Where to save evaluation_metrics.json etc. "
                                "(default: print only)")
     evaluate.add_argument("--batch-size", type=int, default=32)
     evaluate.add_argument("--num-workers", type=int, default=0)
+    evaluate.add_argument("--split", choices=["val", "test"], default=None, help="caption only (default val)")
+    evaluate.add_argument("--select-decoding", dest="select_decoding", action="store_true",
+                          help="caption only: choose greedy / beam 3 / beam 3 + length penalty 0.7 on val "
+                               "(best CIDEr-D with distinct-caption ratio >= --min-distinct-ratio), then evaluate test once")
+    evaluate.add_argument("--min-distinct-ratio", dest="min_distinct_ratio", type=float, default=0.10,
+                          help="caption only, with --select-decoding")
+    add_caption_decoding_args(evaluate)
     evaluate.set_defaults(func=cmd_evaluate)
 
     tune = sub.add_parser("tune", help="Grid Search and/or Random Search")
