@@ -1,0 +1,51 @@
+# Milestone 2 - Captioning model training (src.captioning.train)
+# Data settings stay in data_config (configs/captioning.yaml, unchanged); batch_size
+# and num_workers below override its values in memory only.
+# The encoder checkpoint path is read from encoder_config (shared).
+# Relative paths resolve from the repository root.
+#
+# Two variants from this one file:
+#   python -m src.captioning.train --config configs/captioning_train.yaml                       # attention
+#   python -m src.captioning.train --config configs/captioning_train.yaml --decoder show_tell   # Show and Tell
+
+data_config: configs/captioning.yaml
+encoder_config: configs/milestone_2.yaml
+
+# Model
+decoder: attention        # attention (Show, Attend and Tell, layer4 [B,49,512]) | show_tell (pooled [B,512])
+embed_dim: 256
+hidden_dim: 512
+attention_dim: 256        # attention decoder only
+dropout: 0.5
+
+# Optimisation (only decoder parameters are trained; the encoder is frozen)
+learning_rate: 4.0e-4     # Adam
+grad_clip: 5.0            # max gradient norm
+alpha_c: 1.0              # lambda of the doubly stochastic attention regularisation (attention only)
+epochs: 30                # maximum epochs
+batch_size: 32
+num_workers: 2
+# Round 2: select by validation loss. Round 1 selected by CIDEr-D, which picked epochs whose
+# captions had collapsed to a template (see docs/Milestone_2/captioning_report_section.md).
+selection_metric: val_loss   # val_loss | cider: decides best.pt and early stopping; best_cider.pt is always kept
+min_delta: 0.001             # an epoch improves only if it beats the best by more than this (metric units)
+patience: 5                  # early stopping: epochs without improvement of selection_metric
+lr_scheduler:                # ReduceLROnPlateau
+  enabled: true
+  monitor: val_loss          # val_loss | cider
+  factor: 0.5
+  patience: 2
+amp: true                 # mixed precision, used only on CUDA
+seed: 42
+
+# Evaluation and inference (validation during training is always greedy)
+beam_size: 3
+
+# Outputs: checkpoints, history.json and curves go to <output_dir>/<run_name>/
+output_dir: outputs/captioning/runs
+run_name: null            # null -> captioning_<decoder><run_suffix>
+run_suffix: _v2           # round 2: new folders; round-1 runs (captioning_<decoder>) are never touched
+tracking:
+  enabled: true           # MLflow, logged once at the end of training
+  dir: null               # null -> <output_dir>/mlflow
+  experiment: captioning

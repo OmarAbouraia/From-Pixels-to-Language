@@ -18,6 +18,9 @@ class CLITests(unittest.TestCase):
     def test_all_configs_load(self):
         for path in (ROOT / "configs").glob("*.yaml"):
             config = cli.load_config(path)
+            # Milestone 2 configs (milestone_2, captioning*) have no "task" key.
+            if config.get("task") != "classification" and not path.name.startswith("classification_"):
+                continue
             self.assertEqual(config["task"], "classification", path.name)
 
     def test_train_calls_existing_pipeline_with_config_and_overrides(self):
