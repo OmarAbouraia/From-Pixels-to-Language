@@ -228,4 +228,183 @@ class AttentionLSTMDecoder(_CaptionDecoder):
         return torch.stack(logits, dim=1), torch.stack(alphas, dim=1)
 
 
-DECODERS = {"show_tell": ShowTellDecoder, "attention": AttentionLSTMDecoder}
+class TransformerDecoder(_CaptionDecoder):
+    """Transformer decoder with cross-attention over spatial visual features."""
+
+    def __init__(
+        self,
+        vocab_size: int,
+        feature_dim: int = 512,
+        d_model: int = 512,
+        num_heads: int = 8,
+        num_layers: int = 3,
+        dim_feedforward: int = 2048,
+        dropout: float = 0.1,
+        max_len: int = 40,
+        pad_id: int = PAD_ID,
+    ):
+        super().__init__()
+
+        self.pad_id = pad_id
+        self.d_model = d_model
+        self.max_len = max_len
+
+        self.embedding = nn.Embedding(
+            vocab_size,
+            d_model,
+            padding_idx=pad_id,
+        )
+
+        self.position_embedding = nn.Embedding(max_len, d_model)
+
+        self.visual_projection = nn.Linear(feature_dim, d_model)
+
+        # Positional embeddings for the 7x7 visual feature grid.
+        self.visual_position_embedding = nn.Embedding(49, d_model)
+
+        decoder_layer = nn.TransformerDecoderLayer(
+            d_model=d_model,
+            nhead=num_heads,
+            dim_feedforward=dim_feedforward,
+            dropout=dropout,
+            batch_first=True,
+        )
+
+        self.transformer = nn.TransformerDecoder(
+            decoder_layer,
+            num_layers=num_layers,
+            norm=nn.LayerNorm(d_model),
+        )
+
+        self.dropout = nn.Dropout(dropout)
+        self.fc = nn.Linear(d_model, vocab_size)
+
+    def _causal_mask(
+        self,
+        sequence_length: int,
+        device: torch.device,
+    ) -> torch.Tensor:
+        """Prevent each position from attending to future positions."""
+        return torch.triu(
+            torch.ones(
+                sequence_length,
+                sequence_length,
+                dtype=torch.bool,
+                device=device,
+            ),
+            diagonal=1,
+        )
+
+    def _embed_tokens(self, tokens: torch.Tensor) -> torch.Tensor:
+        """Token embeddings + positional embeddings."""
+        batch_size, sequence_length = tokens.shape
+
+        if sequence_length > self.max_len:
+            raise ValueError(
+                f"Caption length {sequence_length} exceeds max_len={self.max_len}"
+            )
+
+        positions = torch.arange(
+            sequence_length,
+            device=tokens.device,
+        ).unsqueeze(0).expand(batch_size, -1)
+
+        embeddings = self.embedding(tokens) * (self.d_model ** 0.5)
+        embeddings = embeddings + self.position_embedding(positions)
+
+        return self.dropout(embeddings)
+
+    def init_state(self, features: torch.Tensor) -> State:
+        """Prepare visual memory and an empty generated-token prefix."""
+        if features.dim() != 3:
+            raise ValueError(
+                "TransformerDecoder expects spatial features [B, P, D], "
+                f"got {tuple(features.shape)}"
+            )
+
+        if features.size(1) != 49:
+            raise ValueError(
+                f"Expected 49 visual patches, got {features.size(1)}"
+            )
+
+        batch_size = features.size(0)
+        device = features.device
+
+        visual_positions = torch.arange(49, device=device).unsqueeze(0)
+
+        memory = self.visual_projection(features)
+        memory = memory + self.visual_position_embedding(visual_positions)
+
+        prefix = torch.empty(
+            batch_size,
+            0,
+            dtype=torch.long,
+            device=device,
+        )
+
+        return memory, prefix
+
+    def forward(
+        self,
+        features: torch.Tensor,
+        captions_in: torch.Tensor,
+    ) -> torch.Tensor:
+        """Teacher-forced decoding. Returns logits [B, T, V]."""
+        memory, _ = self.init_state(features)
+
+        target_embeddings = self._embed_tokens(captions_in)
+
+        causal_mask = self._causal_mask(
+            captions_in.size(1),
+            captions_in.device,
+        )
+
+        padding_mask = captions_in.eq(self.pad_id)
+
+        output = self.transformer(
+            tgt=target_embeddings,
+            memory=memory,
+            tgt_mask=causal_mask,
+            tgt_key_padding_mask=padding_mask,
+        )
+
+        return self.fc(self.dropout(output))
+
+    def step(
+        self,
+        tokens: torch.Tensor,
+        state: State,
+    ) -> tuple[torch.Tensor, State, None]:
+        """Generate the next token using the complete generated prefix."""
+        memory, prefix = state
+
+        prefix = torch.cat(
+            [prefix, tokens.unsqueeze(1)],
+            dim=1,
+        )
+
+        target_embeddings = self._embed_tokens(prefix)
+
+        causal_mask = self._causal_mask(
+            prefix.size(1),
+            prefix.device,
+        )
+
+        padding_mask = prefix.eq(self.pad_id)
+
+        output = self.transformer(
+            tgt=target_embeddings,
+            memory=memory,
+            tgt_mask=causal_mask,
+            tgt_key_padding_mask=padding_mask,
+        )
+
+        logits = self.fc(self.dropout(output[:, -1, :]))
+
+        return logits, (memory, prefix), None
+
+DECODERS = {
+    "show_tell": ShowTellDecoder,
+    "attention": AttentionLSTMDecoder,
+    "transformer": TransformerDecoder,
+    }

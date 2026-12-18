@@ -1,7 +1,7 @@
 """Train a captioning decoder on top of the frozen shared encoder.
 
     python -m src.captioning.train --config configs/captioning_train.yaml
-        [--decoder attention|show_tell] [--resume] [--max-epochs N] [--output-dir PATH]
+        [--decoder attention|show_tell|transformer] [--resume] [--max-epochs N] [--output-dir PATH]
 
 Each epoch: teacher-forced training (cross-entropy that ignores ``<PAD>``,
 plus the doubly stochastic attention regularisation for the attention
@@ -53,6 +53,12 @@ DEFAULTS: dict[str, Any] = {
     "embed_dim": 256,
     "hidden_dim": 512,
     "attention_dim": 256,
+    "d_model": 512,
+    "num_heads": 8,
+    "num_layers": 3,
+    "dim_feedforward": 2048,
+    "max_len": 40,
+    "transformer_dropout": 0.1,
     "dropout": 0.5,
     "learning_rate": 4e-4,
     "grad_clip": 5.0,
@@ -103,8 +109,8 @@ def load_train_config(path: str | Path | None = None, overrides: Mapping[str, An
                 config[key] = {**config[key], **value}
             else:
                 config[key] = value
-    if config["decoder"] not in ("attention", "show_tell"):
-        raise ValueError(f"decoder must be 'attention' or 'show_tell', got {config['decoder']!r}")
+    if config["decoder"] not in ("attention", "show_tell", "transformer"):
+        raise ValueError(f"decoder must be one of 'attention', 'show_tell', or 'transformer', got {config['decoder']!r}")
     if config["selection_metric"] not in SELECTION_METRICS:
         raise ValueError(f"selection_metric must be one of {sorted(SELECTION_METRICS)}, got {config['selection_metric']!r}")
     if config["lr_scheduler"]["monitor"] not in SELECTION_METRICS:
@@ -197,7 +203,8 @@ def train_one_epoch(
         images = batch["image"].to(device, non_blocking=True)
         captions = batch["captions"].to(device, non_blocking=True)
         with _autocast(device, config["amp"]):
-            logits, alphas = model(images, captions[:, :-1])
+            output = model(images, captions[:, :-1])
+            logits, alphas = output if isinstance(output, tuple) else (output, None)
         total, cross_entropy = caption_loss(logits, captions[:, 1:], alphas, config["alpha_c"])
 
         optimizer.zero_grad(set_to_none=True)
@@ -577,7 +584,7 @@ def train(
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Train a captioning decoder on the frozen shared encoder.")
     parser.add_argument("--config", default=str(DEFAULT_TRAIN_CONFIG))
-    parser.add_argument("--decoder", choices=("attention", "show_tell"))
+    parser.add_argument("--decoder", choices=("attention", "show_tell", "transformer"), help="override decoder type")
     parser.add_argument("--resume", action="store_true", help="continue from <output_dir>/<run_name>/last.pt")
     parser.add_argument("--max-epochs", type=int, help="override epochs")
     parser.add_argument("--output-dir", help="override output_dir (e.g. a Google Drive folder)")

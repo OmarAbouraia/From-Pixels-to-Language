@@ -8,7 +8,7 @@ from PIL import Image
 from torch.utils.data import DataLoader, Dataset
 
 from src.captioning.dataset import collate_captions
-from src.captioning.decoder import AttentionLSTMDecoder, ShowTellDecoder, _CaptionDecoder
+from src.captioning.decoder import AttentionLSTMDecoder, ShowTellDecoder, _CaptionDecoder, TransformerDecoder
 from src.captioning.inference import caption_image, caption_with_attention, load_captioning_model
 from src.captioning.model import CaptioningModel, build_captioning_model
 from src.captioning.train import (
@@ -24,6 +24,7 @@ from src.models.visual_encoder import VisualEncoder
 
 CAPTIONS = ["a red bird with black wings", "a small blue bird with a short beak"]
 SMALL = {"embed_dim": 16, "hidden_dim": 32, "attention_dim": 16, "dropout": 0.0}
+TRANSFORMER_SMALL = {"d_model": 32, "num_heads": 2, "num_layers": 1, "dim_feedforward": 64, "max_len": 12, "dropout": 0.1}
 B, T, V, P = 3, 7, 20, 49
 
 
@@ -37,6 +38,9 @@ def decoders(vocab_size=V):
         "show_tell": ShowTellDecoder(vocab_size, embed_dim=16, hidden_dim=32, dropout=0.0),
         "attention": AttentionLSTMDecoder(vocab_size, embed_dim=16, hidden_dim=32, attention_dim=16, dropout=0.0),
     }
+
+def transformer_decoder(vocab_size=V):
+    return TransformerDecoder(vocab_size, **TRANSFORMER_SMALL)
 
 
 def features_for(name, batch=B):
@@ -69,6 +73,62 @@ def test_decoder_output_shapes():
     assert alphas.shape == (B, T, P)
     assert torch.allclose(alphas.sum(dim=2), torch.ones(B, T))
 
+def test_transformer_decoder_output_shape():
+    torch.manual_seed(0)
+
+    decoder = transformer_decoder()
+    features = torch.randn(B, P, 512)
+    captions_in = torch.randint(4, V, (B, T))
+
+    logits = decoder(features, captions_in)
+
+    assert logits.shape == (B, T, V)
+    assert torch.isfinite(logits).all()
+
+
+def test_transformer_init_state_and_step():
+    decoder = transformer_decoder().eval()
+    features = torch.randn(B, P, 512)
+
+    state = decoder.init_state(features)
+
+    memory, prefix = state
+
+    assert memory.shape == (B, P, 32)
+    assert prefix.shape == (B, 0)
+    assert prefix.dtype == torch.long
+
+    tokens = torch.full((B,), START_ID, dtype=torch.long)
+
+    logits, new_state, alpha = decoder.step(tokens, state)
+
+    new_memory, new_prefix = new_state
+
+    assert logits.shape == (B, V)
+    assert new_memory.shape == (B, P, 32)
+    assert new_prefix.shape == (B, 1)
+    assert alpha is None
+    assert torch.isfinite(logits).all()
+
+def test_transformer_causal_mask_prevents_future_leakage():
+    torch.manual_seed(0)
+
+    decoder = transformer_decoder().eval()
+    features = torch.randn(1, P, 512)
+
+    captions_a = torch.tensor([[START_ID, 4, 5, 6]])
+    captions_b = torch.tensor([[START_ID, 4, 9, 10]])
+
+    with torch.no_grad():
+        logits_a = decoder(features, captions_a)
+        logits_b = decoder(features, captions_b)
+
+    # The first two positions must not depend on future tokens.
+    assert torch.allclose(
+        logits_a[:, :2],
+        logits_b[:, :2],
+        atol=1e-6,
+    )
 
 def test_decoders_reject_wrong_feature_shape():
     show_tell, attention = decoders().values()
@@ -78,28 +138,34 @@ def test_decoders_reject_wrong_feature_shape():
         attention(torch.randn(B, 512), torch.zeros(B, T, dtype=torch.long))
 
 
-@pytest.mark.parametrize("name", ["show_tell", "attention"])
+@pytest.mark.parametrize("name", ["show_tell", "attention", "transformer"])
 @pytest.mark.parametrize("beam_size", [1, 3])
 def test_generate_returns_valid_sequences(name, beam_size):
     torch.manual_seed(0)
-    decoder = decoders()[name].eval()
+    decoder = (
+    transformer_decoder() if name == "transformer" else decoders()[name]
+).eval()
     sequences = decoder.generate(features_for(name), max_len=9, beam_size=beam_size)
     assert_valid_sequences(sequences, B, 9)
 
 
-@pytest.mark.parametrize("name", ["show_tell", "attention"])
+@pytest.mark.parametrize("name", ["show_tell", "attention", "transformer"])
 @pytest.mark.parametrize("beam_size", [1, 3])
 def test_generate_stops_at_end(name, beam_size):
-    decoder = decoders()[name].eval()
+    decoder = (
+        transformer_decoder() if name == "transformer" else decoders()[name]
+    ).eval()
     with torch.no_grad():
         decoder.fc.bias.zero_()
         decoder.fc.bias[END_ID] = 100.0  # END is always the most likely token
     assert decoder.generate(features_for(name), max_len=9, beam_size=beam_size) == [[START_ID, END_ID]] * B
 
 
-@pytest.mark.parametrize("name", ["show_tell", "attention"])
+@pytest.mark.parametrize("name", ["show_tell", "attention", "transformer"])
 def test_generate_respects_max_len_when_end_never_comes(name):
-    decoder = decoders()[name].eval()
+    decoder = (
+        transformer_decoder() if name == "transformer" else decoders()[name]
+    ).eval()
     with torch.no_grad():
         decoder.fc.bias.zero_()
         decoder.fc.bias[END_ID] = -100.0
@@ -108,10 +174,12 @@ def test_generate_respects_max_len_when_end_never_comes(name):
         assert all(len(s) == 6 and END_ID not in s for s in sequences)
 
 
-@pytest.mark.parametrize("name", ["show_tell", "attention"])
+@pytest.mark.parametrize("name", ["show_tell", "attention", "transformer"])
 def test_beam_size_one_equals_greedy(name):
     torch.manual_seed(1)
-    decoder = decoders()[name].eval()
+    decoder = (
+        transformer_decoder() if name == "transformer" else decoders()[name]
+    ).eval()
     features = features_for(name, batch=4)
     greedy = decoder._greedy(features, 10, START_ID, END_ID)
     beam_one = [decoder._beam_search(features[i : i + 1], 10, START_ID, END_ID, 1) for i in range(4)]
@@ -162,10 +230,10 @@ def test_attention_regularisation_term():
 
 
 def small_model(name, vocab_size=V, encoder_checkpoint=None):
-    return build_captioning_model({"decoder": name, **SMALL}, vocab_size, encoder_checkpoint)
+    config = TRANSFORMER_SMALL if name == "transformer" else SMALL
+    return build_captioning_model({"decoder": name, **config}, vocab_size, encoder_checkpoint,)
 
-
-@pytest.mark.parametrize("name", ["show_tell", "attention"])
+@pytest.mark.parametrize("name", ["show_tell", "attention", "transformer"])
 def test_encoder_is_frozen_and_gets_no_gradients(name):
     torch.manual_seed(0)
     model = small_model(name)
@@ -175,7 +243,8 @@ def test_encoder_is_frozen_and_gets_no_gradients(name):
     assert all(not p.requires_grad for p in model.encoder.parameters())
     bn_before = model.encoder.backbone.bn1.running_mean.clone()
 
-    images = torch.rand(2, 3, 64, 64)
+    image_size = 224 if name == "transformer" else 64
+    images = torch.rand(2, 3, image_size, image_size)
     captions = torch.randint(4, V, (2, 6))
     logits, alphas = model(images, captions[:, :-1])
     total, _ = caption_loss(logits, captions[:, 1:], alphas)
@@ -185,6 +254,26 @@ def test_encoder_is_frozen_and_gets_no_gradients(name):
     assert all(p.grad is not None for p in model.decoder.parameters() if p.requires_grad and p.dim() > 1)
     assert torch.equal(model.encoder.backbone.bn1.running_mean, bn_before)
     assert {id(p) for p in model.trainable_parameters()} == {id(p) for p in model.decoder.parameters()}
+
+def test_transformer_model_forward_and_generate():
+    torch.manual_seed(0)
+
+    model = small_model("transformer").eval()
+
+    images = torch.rand(2, 3, 224, 224)
+    captions_in = torch.randint(4, V, (2, 5))
+
+    with torch.no_grad():
+        logits, alphas = model(images, captions_in)
+
+    assert logits.shape == (2, 5, V)
+    assert alphas is None
+    assert torch.isfinite(logits).all()
+
+    with torch.no_grad():
+        sequences = model.generate(images, max_len=8, beam_size=2)
+
+    assert_valid_sequences(sequences, batch=2, max_len=8)
 
 
 def test_extract_features_shapes():
@@ -197,7 +286,7 @@ def test_extract_features_shapes():
 
 def test_build_rejects_unknown_decoder():
     with pytest.raises(ValueError):
-        build_captioning_model({"decoder": "transformer"}, V, None)
+        build_captioning_model({"decoder": "gru"}, V, None)
 
 
 @pytest.mark.parametrize("name", ["show_tell", "attention"])
@@ -234,12 +323,12 @@ def encoder_file(tmp_path_factory):
 
 
 class FakeCaptions(Dataset):
-    def __init__(self, vocab, n=4):
+    def __init__(self, vocab, n=4, image_size=64):
         self.items = []
         for i in range(n):
             text = CAPTIONS[i % 2]
             self.items.append({
-                "image": torch.full((3, 64, 64), 0.2 + 0.6 * (i % 2)),
+                "image": torch.full((3, image_size, image_size), 0.2 + 0.6 * (i % 2)),
                 "caption_ids": torch.tensor(vocab.encode(text)),
                 "references": [text],
                 "image_id": i,
@@ -252,8 +341,12 @@ class FakeCaptions(Dataset):
         return self.items[index]
 
 
-def fake_loaders(vocab):
-    loader = DataLoader(FakeCaptions(vocab), batch_size=2, collate_fn=collate_captions)
+def fake_loaders(vocab, image_size=64):
+    loader = DataLoader(
+        FakeCaptions(vocab, image_size=image_size),
+        batch_size=2,
+        collate_fn=collate_captions,
+    )
     return loader, loader, vocab
 
 
@@ -285,6 +378,76 @@ def test_checkpoint_save_load_gives_identical_outputs(tmp_path, vocab, encoder_f
     assert torch.equal(expected[0], loaded_out[0]) and torch.equal(expected[1], loaded_out[1])
     assert model.generate(images, beam_size=2) == loaded.generate(images, beam_size=2)
 
+def test_transformer_checkpoint_save_load_gives_identical_outputs(
+    tmp_path, vocab, encoder_file
+):
+    torch.manual_seed(0)
+
+    config = tiny_config(
+        tmp_path,
+        decoder="transformer",
+        **TRANSFORMER_SMALL,
+    )
+
+    model = build_captioning_model(config, len(vocab), encoder_file).eval()
+    optimizer = torch.optim.Adam(model.trainable_parameters())
+    scaler = torch.amp.GradScaler("cuda", enabled=False)
+
+    progress = {
+        "best_score": 0.5,
+        "best_epoch": 1,
+        "epochs_without_improvement": 0,
+        "history": [],
+    }
+
+    encoder_info = {
+        "checkpoint_path": str(encoder_file),
+        "sha256": None,
+    }
+
+    path = tmp_path / "transformer_best.pt"
+
+    save_checkpoint(
+        path,
+        checkpoint_state(
+            model,
+            optimizer,
+            scaler,
+            None,
+            1,
+            progress,
+            config,
+            vocab,
+            encoder_info,
+        ),
+    )
+
+    loaded, loaded_vocab = load_captioning_model(
+        path,
+        device="cpu",
+        encoder_checkpoint=encoder_file,
+    )
+
+    loaded.eval()
+
+    assert loaded_vocab == vocab
+
+    images = torch.rand(2, 3, 224, 224)
+    captions_in = torch.randint(4, len(vocab), (2, 5))
+
+    with torch.no_grad():
+        expected = model(images, captions_in)
+        loaded_out = loaded(images, captions_in)
+
+    assert torch.equal(expected[0], loaded_out[0])
+    assert expected[1] is None
+    assert loaded_out[1] is None
+
+    with torch.no_grad():
+        expected_sequences = model.generate(images, max_len=8, beam_size=2)
+        loaded_sequences = loaded.generate(images, max_len=8, beam_size=2)
+
+    assert expected_sequences == loaded_sequences
 
 def test_load_rejects_a_different_encoder(tmp_path, vocab, encoder_file):
     config = tiny_config(tmp_path)
@@ -317,6 +480,46 @@ def test_train_writes_outputs_and_resume_restores_epoch(tmp_path, vocab, encoder
     summary = train(config, resume=True, loaders=fake_loaders(vocab), encoder_checkpoint=encoder_file)
     last = load_checkpoint(run_dir / "last.pt")
     assert last["epoch"] == 2 and [row["epoch"] for row in last["history"]] == [1, 2]
+    assert summary["epochs_trained"] == 2
+
+def test_transformer_train_and_resume(tmp_path, vocab, encoder_file):
+    config = tiny_config(
+        tmp_path,
+        decoder="transformer",
+        **TRANSFORMER_SMALL,
+    )
+
+    loaders = fake_loaders(vocab, image_size=224)
+
+    summary = train(
+        config,
+        loaders=loaders,
+        encoder_checkpoint=encoder_file,
+    )
+
+    run_dir = tmp_path / "captioning_transformer"
+
+    for name in ("last.pt", "best.pt", "history.json", "summary.json"):
+        assert (run_dir / name).is_file(), name
+
+    assert summary["epochs_trained"] == 1
+
+    last = load_checkpoint(run_dir / "last.pt")
+    assert last["epoch"] == 1
+
+    config["epochs"] = 2
+
+    summary = train(
+        config,
+        resume=True,
+        loaders=loaders,
+        encoder_checkpoint=encoder_file,
+    )
+
+    last = load_checkpoint(run_dir / "last.pt")
+
+    assert last["epoch"] == 2
+    assert [row["epoch"] for row in last["history"]] == [1, 2]
     assert summary["epochs_trained"] == 2
 
 
