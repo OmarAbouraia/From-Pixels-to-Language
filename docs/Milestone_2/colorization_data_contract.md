@@ -111,17 +111,69 @@ Conventions:
 
 ### Reference point
 
-Copying the grayscale input into all three channels (no colour at all) scores, on the validation split:
+Copying the grayscale input into all three channels (no colour at all) scores:
 
-| Baseline | PSNR (dB) | MAE |
-|---|---:|---:|
-| Grayscale copied to RGB | 23.19 | 0.0582 |
+| Baseline | Split | Images | PSNR (dB) | MAE |
+|---|---|---:|---:|---:|
+| Grayscale copied to RGB | Validation | 1,198 | 23.19 | 0.0582 |
+| Grayscale copied to RGB | Test | 5,794 | 23.12 | 0.0580 |
 
-A trained colorization model should beat this.
+A trained colorization model should beat this. The trained model's results, which do beat it on both splits, are in `colorization_model.md` §5.
 
 ---
 
-## 6. Open points
+## 6. Final results — independent verification
 
-- Final image resolution is still a team decision (`interface_contracts.md` §7). Change `encoder.input_size` in the shared config, and the loaders follow it.
-- Whether to drop the 4 naturally grayscale images (currently kept).
+The final model (`outputs/colorization/finetune/best_model.pth`, fine-tuned encoder, best epoch 12; see `colorization_model.md`) was re-scored independently with `evaluate_colorization` on the full splits.
+
+### 6.1 Metrics
+
+| Model | Split | Images | PSNR (dB) | MAE |
+|---|---|---:|---:|---:|
+| Grayscale copied to RGB (baseline) | Validation | 1,198 | 23.19 | 0.0582 |
+| **Fine-tuned model** | Validation | 1,198 | **24.57** | **0.0463** |
+| Grayscale copied to RGB (baseline) | Test | 5,794 | 23.12 | 0.0580 |
+| **Fine-tuned model** | Test | 5,794 | **24.40** | **0.0469** |
+
+These match the numbers reported in `colorization_model.md` §5 to the printed precision, on both splits. Against the baseline, the model gains **+1.28 dB PSNR** and lowers **MAE by 19%** on test.
+
+### 6.2 Per-image analysis (test)
+
+| | All 5,794 images | Without the 4 grayscale originals |
+|---|---:|---:|
+| Images where the model beats the baseline | 71.2% | 71.2% |
+| Median PSNR gain over baseline | +1.63 dB | +1.64 dB |
+| Largest gain | +17.2 dB | +17.2 dB |
+| Largest loss | −77.5 dB | −25.3 dB |
+
+The −77.5 dB "loss" comes from the 4 test photos that are already grayscale. For them, copying the grayscale reproduces the target exactly, so the baseline scores the 100 dB cap. The model still scores 22.5–35.5 dB on them. Leaving them out changes the mean PSNR by less than 0.01 dB.
+
+### 6.3 Qualitative findings
+
+| Figure | What it shows |
+|---|---|
+| ![Random test images](figures/colorization/test_random.png) | **Random test images.** Backgrounds get plausible colours: blue sky, green or brown foliage, wood. Bright, species-specific plumage is mostly lost and comes out muted or sepia, for example the red/blue/green bunting and the yellow belly. |
+| ![Largest gains](figures/colorization/test_best.png) | **Largest gains over grayscale.** Birds against open sky. The large, smooth background is predictable, so most of the image gets the right colour. |
+| ![Smallest gains](figures/colorization/test_worst.png) | **Smallest gains.** Photos that are grey or nearly grey in the original. The model adds believable colour (green grass, blue sky) that the target does not have, and PSNR penalizes it. These are metric artifacts more than model failures. |
+
+**Interpretation.** The L1 loss rewards the colour that minimizes average error. When a region could be several colours (a bird's plumage), the best average is a desaturated mix. When context fixes the colour (sky, vegetation), the model is confident. This is the expected behaviour of a per-pixel regression loss on this task. It explains why the PSNR gain is moderate (+1.3 dB) even though the outputs look clearly colourized. Possible improvements, out of scope for this milestone: predicting chroma in Lab space, classification over colour bins, or a perceptual/adversarial loss.
+
+### 6.4 Reproducing
+
+Put the trained checkpoint at `outputs/colorization/finetune/best_model.pth`, then run from the repository root:
+
+```python
+from src.colorization import load_colorization_model, create_colorization_loaders, evaluate_colorization
+
+model, ckpt = load_colorization_model("outputs/colorization/finetune/best_model.pth")
+_, val_loader, test_loader = create_colorization_loaders(batch_size=32)
+print(evaluate_colorization(model, val_loader))    # psnr ≈ 24.57, mae ≈ 0.0463
+print(evaluate_colorization(model, test_loader))   # psnr ≈ 24.40, mae ≈ 0.0469
+```
+
+---
+
+## 7. Decisions (closed)
+
+- **Image resolution: 224 × 224**, from `encoder.input_size` in `configs/milestone_2.yaml`. The final models were trained and evaluated at this size.
+- **Naturally grayscale images: kept.** Train/validation contain 4 (`[726, 1868, 1950, 2764]`), and the test set contains 4 more (`CUB_test` records `[193, 1764, 2472, 3082]`). They are under 0.1% of each split, so they do not noticeably change the reported means. The final models were trained and scored with them included.
