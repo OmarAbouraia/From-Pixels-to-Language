@@ -12,10 +12,23 @@ data_config: configs/captioning.yaml
 encoder_config: configs/milestone_2.yaml
 
 # Model
-decoder: attention        # attention (Show, Attend and Tell, layer4 [B,49,512]) | show_tell (pooled [B,512])
+decoder: attention
+# Options: attention | show_tell | transformer
+
+# LSTM decoders
 embed_dim: 256
 hidden_dim: 512
-attention_dim: 256        # attention decoder only
+attention_dim: 256
+
+# Transformer decoder
+d_model: 512
+num_heads: 8
+num_layers: 3
+dim_feedforward: 2048
+max_len: 40
+transformer_dropout: 0.1
+
+# Shared LSTM dropout
 dropout: 0.5
 
 # Optimisation (only decoder parameters are trained; the encoder is frozen)
