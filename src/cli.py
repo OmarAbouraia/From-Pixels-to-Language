@@ -26,10 +26,16 @@ from pathlib import Path
 
 import torch
 
+
 from src.utils import set_seed
 
 TASKS = ["classification"]
 TASKS_WITH_CAPTION = ["classification", "caption"]    # train, predict, evaluate
+TASKS_WITH_COLORIZATION = [
+    "classification",
+    "caption",
+    "colorization",
+]
 CAPTION_TRAIN_OVERRIDES = {"epochs": "epochs", "batch_size": "batch_size", "learning_rate": "learning_rate",
                            "output_dir": "output_dir", "seed": "seed", "decoder": "decoder"}
 
@@ -37,6 +43,16 @@ CAPTION_TRAIN_OVERRIDES = {"epochs": "epochs", "batch_size": "batch_size", "lear
 # ---------------------------------------------------------------------------
 # helpers
 # ---------------------------------------------------------------------------
+def _reject_if_set(args, names, message: str) -> None   :
+    """Reject arguments that do not apply to the selected task."""
+    given = [
+        f"--{name.replace('_', '-')}"
+        for name in names
+        if getattr(args, name, None) is not None
+        and getattr(args, name, None) is not False
+    ]
+    if given:
+        raise SystemExit(f"error: {', '.join(given)} {message}")    
 
 def load_config(path: str | Path) -> dict:
     import yaml
@@ -75,12 +91,99 @@ def get_val_loader(model_name: str, batch_size: int = 32, num_workers: int = 0):
 # ---------------------------------------------------------------------------
 # commands
 # ---------------------------------------------------------------------------
+def cmd_train_colorization(args) -> int:
+    from src.colorization.train import (
+        load_colorization_config,
+        run_colorization_experiment,
+        evaluate_test,
+        validate_config,
+    )
+
+    # These options are not supported by colorization.
+    if args.decoder is not None:
+        raise SystemExit("error: --decoder only applies to --task caption.")
+
+    if args.learning_rate is not None:
+        raise SystemExit(
+            "error: --learning-rate is not supported for colorization. "
+            "Use --decoder-lr and --encoder-lr instead."
+        )
+
+    config = load_colorization_config(args.config)
+
+    # Apply CLI overrides while preserving YAML defaults.
+    overrides = {
+        "mode": args.mode,
+        "epochs": args.epochs,
+        "batch_size": args.batch_size,
+        "num_workers": args.num_workers,
+        "decoder_lr": args.decoder_lr,
+        "encoder_lr": args.encoder_lr,
+        "weight_decay": args.weight_decay,
+        "loss": args.loss,
+        "scheduler": args.scheduler,
+        "encoder_checkpoint": args.encoder_checkpoint,
+        "output_dir": args.output_dir,
+        "device": args.device,
+        "seed": args.seed,
+        "max_train_batches": args.max_train_batches,
+        "max_val_batches": args.max_val_batches,
+    }
+
+    config.update({
+        key: value
+        for key, value in overrides.items()
+        if value is not None
+    })
+
+    if args.no_amp:
+        config["amp"] = False
+
+    if args.no_input_skip:
+        config["model"]["input_skip"] = False
+
+    validate_config(config)
+
+    print(f"Config: {args.config}")
+    print(json.dumps(config, indent=2))
+
+    # Training
+    if not args.test_only:
+        summary = run_colorization_experiment(
+            config,
+            resume=args.resume,
+        )
+        print(json.dumps(summary, indent=2, default=str))
+
+    # Optional test evaluation
+    if args.test or args.test_only:
+        metrics = evaluate_test(config)
+        print("\nTest metrics:")
+        print(json.dumps(metrics, indent=2))
+
+    return 0
+
 
 def cmd_train(args) -> int:
     if args.task == "caption":
         return cmd_train_caption(args)
-    if args.decoder is not None or args.resume:
-        raise SystemExit("error: --decoder and --resume only apply to --task caption.")
+    if args.task == "colorization":
+        return cmd_train_colorization(args)
+    
+    _reject_if_set(
+    args,
+    [
+        "mode", "num_workers", "decoder_lr", "encoder_lr",
+        "loss", "scheduler", "no_amp", "no_input_skip",
+        "encoder_checkpoint", "max_train_batches",
+        "max_val_batches", "test", "test_only", "device",
+        "decoder",
+    ],
+    "are not supported for classification training.",
+)
+
+    if args.resume:
+     raise SystemExit("error: --resume only applies to caption/colorization training.")
     config = load_config(args.config)
     # Command-line flags override the config file.
     for key in ("epochs", "batch_size", "learning_rate", "weight_decay",
@@ -123,30 +226,73 @@ def cmd_train(args) -> int:
 def cmd_predict(args) -> int:
     if args.task == "caption":
         return cmd_predict_caption(args)
+
+    if args.task == "colorization":
+        return cmd_predict_colorization(args)
+
+    # Classification-only validation.
+    _reject_if_set(
+        args,
+        ["beam_size", "length_penalty", "output"],
+        "only apply to their respective tasks (caption/colorization).",
+    )
+
     from src.inference import load_class_names, predict_image
     from src.models import load_classifier
 
     device = resolve_device(args.device)
-    model, meta = load_classifier(args.checkpoint, name=args.model, device=device)
+    model, meta = load_classifier(
+        args.checkpoint,
+        name=args.model,
+        device=device,
+    )
     class_names = load_class_names(args.class_names)
-    results = predict_image(model, args.model, args.image, class_names, args.top_k)
 
-    print(f"Model: {args.model} ({meta.get('mode', 'unknown mode')}), "
-          f"checkpoint epoch {meta.get('epoch', '?')}")
+    # Preserve the default behavior when --top-k is omitted.
+    top_k = args.top_k if args.top_k is not None else 5
+
+    results = predict_image(
+        model,
+        args.model,
+        args.image,
+        class_names,
+        top_k,
+    )
+
+    print(
+        f"Model: {args.model} ({meta.get('mode', 'unknown mode')}), "
+        f"checkpoint epoch {meta.get('epoch', '?')}"
+    )
     print(f"Image: {args.image}\n")
+
     for row in results:
-        print(f"{row['rank']}. {row['species']:<35} {row['probability'] * 100:6.2f}%")
+        print(
+            f"{row['rank']}. {row['species']:<35} "
+            f"{row['probability'] * 100:6.2f}%"
+        )
+
     if args.json:
-        Path(args.json).write_text(json.dumps(results, indent=2), encoding="utf-8")
+        Path(args.json).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.json).write_text(
+            json.dumps(results, indent=2),
+            encoding="utf-8",
+        )
         print(f"\nSaved to {args.json}")
+
     return 0
 
 
 def cmd_evaluate(args) -> int:
     if args.task == "caption":
         return cmd_evaluate_caption(args)
+    _reject_if_set(
+    args,
+    ["beam_size", "length_penalty", "min_distinct_ratio"],
+    "only apply to caption evaluation.",
+)
     if args.split is not None or args.select_decoding:
         raise SystemExit("error: --split and --select-decoding only apply to --task caption.")
+    
     from src.evaluation import evaluate_model, print_metrics
     from src.inference import load_class_names
     from src.models import load_classifier
@@ -154,7 +300,9 @@ def cmd_evaluate(args) -> int:
     device = resolve_device(args.device)
     model, meta = load_classifier(args.checkpoint, name=args.model, device=device)
     class_names = load_class_names(args.class_names)
-    val_loader = get_val_loader(args.model, args.batch_size, args.num_workers)
+    batch_size = args.batch_size if args.batch_size is not None else 32
+    num_workers = args.num_workers if args.num_workers is not None else 0
+    val_loader = get_val_loader(args.model, batch_size, num_workers)
 
     metrics = evaluate_model(model, val_loader, class_names,
                              output_dir=args.output_dir, device=device,
@@ -172,6 +320,16 @@ def _reject_classification_only(args, names) -> None:
 
 def cmd_train_caption(args) -> int:
     from src.captioning.train import load_train_config, train
+    _reject_if_set(
+    args,
+    [
+        "mode", "num_workers", "decoder_lr", "encoder_lr",
+        "loss", "scheduler", "no_amp", "no_input_skip",
+        "encoder_checkpoint", "max_train_batches",
+        "max_val_batches", "test", "test_only", "device",
+    ],
+    "only apply to --task colorization.",
+)
 
     _reject_classification_only(args, ["weight_decay"])
     overrides = {key: getattr(args, attr) for attr, key in CAPTION_TRAIN_OVERRIDES.items()}
@@ -184,28 +342,235 @@ def cmd_train_caption(args) -> int:
 
 
 def cmd_predict_caption(args) -> int:
-    from src.captioning.inference import caption_image, load_captioning_model
+    from src.captioning.inference import (
+        caption_image,
+        load_captioning_model,
+    )
 
     _reject_classification_only(args, ["class_names", "json"])
-    model, vocab = load_captioning_model(args.checkpoint, device=resolve_device(args.device))
-    caption = caption_image(model, vocab, args.image, beam_size=args.beam_size, length_penalty=args.length_penalty)
+
+    _reject_if_set(
+        args,
+        ["output", "top_k"],
+        "do not apply to caption prediction.",
+    )
+
+    model, vocab = load_captioning_model(
+        args.checkpoint,
+        device=resolve_device(args.device),
+    )
+
+    beam_size = args.beam_size if args.beam_size is not None else 3
+    length_penalty = (
+        args.length_penalty
+        if args.length_penalty is not None
+        else 0.0
+    )
+
+    caption = caption_image(
+        model,
+        vocab,
+        args.image,
+        beam_size=beam_size,
+        length_penalty=length_penalty,
+    )
+
     print(f"Image: {args.image}")
     print(f"Caption: {caption}")
+
     return 0
 
+def cmd_predict_colorization(args) -> int:
+    from PIL import Image
+    import numpy as np
+
+    from src.colorization.model import load_colorization_model
+    from src.colorization.dataset import (
+        get_colorization_transforms,
+        load_input_size,
+        rgb_to_grayscale,
+    )
+
+    device = resolve_device(args.device)
+
+    # Load the fine-tuned colorization model.
+    model, checkpoint = load_colorization_model(
+        args.checkpoint,
+        device=device,
+    )
+
+    # Apply the same preprocessing used during training.
+    image = Image.open(args.image).convert("RGB")
+    image_size = load_input_size()
+
+    transform = get_colorization_transforms(
+        training=False,
+        image_size=image_size,
+    )
+
+    rgb_tensor = transform(image).unsqueeze(0).to(device)
+    grayscale = rgb_to_grayscale(rgb_tensor)
+
+    # Generate colorized image.
+    with torch.no_grad():
+        prediction = model(grayscale)
+
+    prediction = prediction.squeeze(0).cpu().clamp(0.0, 1.0)
+    prediction = prediction.permute(1, 2, 0).numpy()
+
+    output_image = Image.fromarray(
+        (prediction * 255).round().astype(np.uint8)
+    )
+
+    # Save output.
+    output_path = Path(
+    args.output or "outputs/colorization/prediction.jpg"
+)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_image.save(output_path)
+
+    print(f"Task: Colorization")
+    print(f"Checkpoint: {args.checkpoint}")
+    print(f"Checkpoint epoch: {checkpoint.get('epoch', '?')}")
+    print(f"Input image: {args.image}")
+    print(f"Output image: {output_path.resolve()}")
+
+    return 0
+
+def cmd_demo(args) -> int:
+    from src.demo.pipeline import UnifiedDemoPipeline
+    from src.demo.visualization import (
+        visualize_results,
+        visualize_multiple_results,
+    )
+
+    image_paths = [
+        Path(path)
+        for path in (args.images if args.images else [args.image])
+    ]
+    # Validate all input images before loading the models.
+    missing_images = [path for path in image_paths if not path.is_file()]
+
+    if missing_images:
+        missing = "\n".join(str(path) for path in missing_images)
+        raise SystemExit(f"error: image(s) not found:\n{missing}")
+
+    output_dir = Path(args.output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    # Load all five models only once.
+    pipeline = UnifiedDemoPipeline(
+    device=resolve_device(args.device),
+    top_k=args.top_k,
+    beam_size=args.beam_size,
+)
+
+    results_by_sample = {}
+
+    for index, image_path in enumerate(image_paths, start=1):
+        image_path = Path(image_path)
+        sample_name = f"{index}_{image_path.stem}"
+
+        print(f"\n{'=' * 60}")
+        print(f"Processing image {index}/{len(image_paths)}: {image_path}")
+        print("=" * 60)
+
+        results = pipeline.run(image_path)
+        results_by_sample[sample_name] = results
+
+        # Save colorized image separately.
+        colorized_path = (
+            output_dir / "colorized" /
+            f"{sample_name}_colorized.png"
+        )
+
+        colorized_path.parent.mkdir(parents=True, exist_ok=True)
+        results["colorization"]["image"].save(colorized_path)
+
+        print(f"\nTop prediction: "
+              f"{results['classification']['top_prediction']['species']}")
+
+        print("\nGenerated captions:")
+        for model_name in ("show_tell", "attention", "transformer"):
+            print(f"{model_name}: {results['captioning'][model_name]}")
+
+        print(f"\nColorized image saved to: {colorized_path}")
+
+    # Generate visualization.
+    visualization_path = output_dir / "demo_results.png"
+
+    if len(results_by_sample) == 1:
+        results = next(iter(results_by_sample.values()))
+
+        visualize_results(
+            results,
+            save_path=visualization_path,
+            title="Unified Bird Analysis Demo",
+            show=not args.no_show,
+        )
+    else:
+        visualize_multiple_results(
+            results_by_sample,
+            save_path=visualization_path,
+            show=not args.no_show,
+        )
+
+    print("\nDemo completed successfully!")
+    print(f"Results directory: {output_dir.resolve()}")
+
+    return 0
 
 def cmd_evaluate_caption(args) -> int:
     from src.captioning.inference import evaluate_checkpoint, select_decoding
 
     _reject_classification_only(args, ["class_names"])
+
+    _reject_if_set(
+        args,
+        ["batch_size", "num_workers"],
+        "only apply to classification evaluation.",
+    )
+
     if args.select_decoding:
         if args.split is not None:
-            raise SystemExit("error: --select-decoding uses val to choose and then evaluates test; do not pass --split.")
-        result = select_decoding(args.checkpoint, min_distinct_ratio=args.min_distinct_ratio, output_dir=args.output_dir)
+            raise SystemExit(
+                "error: --select-decoding uses val to choose and then "
+                "evaluates test; do not pass --split."
+            )
+
+        min_distinct_ratio = (
+            args.min_distinct_ratio
+            if args.min_distinct_ratio is not None
+            else 0.10
+        )
+
+        result = select_decoding(
+            args.checkpoint,
+            min_distinct_ratio=min_distinct_ratio,
+            output_dir=args.output_dir,
+        )
         print(json.dumps({"chosen": result["chosen"], "test": result["test"]}, indent=2))
         return 0
-    result = evaluate_checkpoint(args.checkpoint, split=args.split or "val", beam_size=args.beam_size,
-                                 output_dir=args.output_dir, length_penalty=args.length_penalty)
+
+    if args.min_distinct_ratio is not None:
+        raise SystemExit(
+            "error: --min-distinct-ratio requires --select-decoding."
+        )
+
+    beam_size = args.beam_size if args.beam_size is not None else 3
+    length_penalty = (
+        args.length_penalty
+        if args.length_penalty is not None
+        else 0.0
+    )
+
+    result = evaluate_checkpoint(
+        args.checkpoint,
+        split=args.split or "val",
+        beam_size=beam_size,
+        output_dir=args.output_dir,
+        length_penalty=length_penalty,
+    )
     print(json.dumps(result["metrics"], indent=2))
     return 0
 
@@ -266,12 +631,12 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--device", default="auto", help="auto, cpu or cuda")
 
     def add_caption_decoding_args(p):
-        p.add_argument("--beam-size", dest="beam_size", type=int, default=3, help="caption only")
-        p.add_argument("--length-penalty", dest="length_penalty", type=float, default=0.0,
+        p.add_argument("--beam-size", dest="beam_size", type=int, default=None, help="caption only")
+        p.add_argument("--length-penalty", dest="length_penalty", type=float, default=None,
                        help="caption only: beam score / length**alpha (0 = off)")
 
     train = sub.add_parser("train", help="Train a model from a YAML config")
-    train.add_argument("--task", choices=TASKS_WITH_CAPTION, default="classification")
+    train.add_argument("--task", choices=TASKS_WITH_COLORIZATION, default="classification")
     train.add_argument("--config", required=True)
     train.add_argument("--epochs", type=int)
     train.add_argument("--batch-size", dest="batch_size", type=int)
@@ -280,13 +645,45 @@ def build_parser() -> argparse.ArgumentParser:
     train.add_argument("--output-dir", dest="output_dir")
     train.add_argument("--seed", type=int)
     train.add_argument("--decoder", choices=["attention", "show_tell"], help="caption only")
-    train.add_argument("--resume", action="store_true", help="caption only: continue from last.pt")
+    train.add_argument( "--resume", action="store_true", help="caption/colorization only: resume training",)
+        # Colorization-specific training options
+    train.add_argument(
+        "--mode",
+        choices=["frozen", "finetune"],
+        help="colorization only",
+    )
+    train.add_argument("--num-workers", type=int, help="colorization only")
+    train.add_argument("--decoder-lr", type=float, help="colorization only")
+    train.add_argument("--encoder-lr", type=float, help="colorization only")
+    train.add_argument(
+        "--loss",
+        choices=["l1", "mse"],
+        help="colorization only",
+    )
+    train.add_argument(
+        "--scheduler",
+        choices=["cosine", "none"],
+        help="colorization only",
+    )
+    train.add_argument("--no-amp", action="store_true", help="colorization only")
+    train.add_argument("--no-input-skip", action="store_true", help="colorization only")
+    train.add_argument("--encoder-checkpoint", help="colorization only")
+    train.add_argument("--max-train-batches", type=int, help="colorization only: debug")
+    train.add_argument("--max-val-batches", type=int, help="colorization only: debug")
+    train.add_argument("--test", action="store_true", help="colorization only: evaluate test after training")
+    train.add_argument("--test-only", action="store_true", help="colorization only: evaluate existing checkpoint")
+    train.add_argument("--device", help="colorization only: auto, cpu or cuda")
     train.set_defaults(func=cmd_train)
 
     predict = sub.add_parser("predict", help="Predict the species of one image, or caption it (--task caption)")
-    add_model_args(predict, TASKS_WITH_CAPTION)
+    add_model_args(predict, TASKS_WITH_COLORIZATION)
     predict.add_argument("--image", required=True)
-    predict.add_argument("--top-k", type=int, default=5)
+    predict.add_argument(
+    "--output",
+    default=None,
+    help="Colorization only: output image path",
+)
+    predict.add_argument("--top-k", type=int, default=None)
     predict.add_argument("--json", default=None, help="Also save results as JSON")
     add_caption_decoding_args(predict)
     predict.set_defaults(func=cmd_predict)
@@ -298,13 +695,13 @@ def build_parser() -> argparse.ArgumentParser:
     evaluate.add_argument("--output-dir", default=None,
                           help="Where to save evaluation_metrics.json etc. "
                                "(default: print only)")
-    evaluate.add_argument("--batch-size", type=int, default=32)
-    evaluate.add_argument("--num-workers", type=int, default=0)
+    evaluate.add_argument("--batch-size", type=int, default=None)
+    evaluate.add_argument("--num-workers", type=int, default=None)
     evaluate.add_argument("--split", choices=["val", "test"], default=None, help="caption only (default val)")
     evaluate.add_argument("--select-decoding", dest="select_decoding", action="store_true",
                           help="caption only: choose greedy / beam 3 / beam 3 + length penalty 0.7 on val "
                                "(best CIDEr-D with distinct-caption ratio >= --min-distinct-ratio), then evaluate test once")
-    evaluate.add_argument("--min-distinct-ratio", dest="min_distinct_ratio", type=float, default=0.10,
+    evaluate.add_argument("--min-distinct-ratio", dest="min_distinct_ratio", type=float, default=None,
                           help="caption only, with --select-decoding")
     add_caption_decoding_args(evaluate)
     evaluate.set_defaults(func=cmd_evaluate)
@@ -335,6 +732,58 @@ def build_parser() -> argparse.ArgumentParser:
     gradcam.add_argument("--batch-size", type=int, default=32)
     gradcam.add_argument("--num-workers", type=int, default=0)
     gradcam.set_defaults(func=cmd_gradcam)
+
+    demo = sub.add_parser(
+        "demo",
+        help="Run the unified classification, colorization and captioning pipeline",
+    )
+
+    image_group = demo.add_mutually_exclusive_group(required=True)
+
+    image_group.add_argument(
+        "--image",
+        help="Path to a single input image",
+    )
+
+    image_group.add_argument(
+        "--images",
+        nargs="+",
+        help="Paths to multiple input images",
+    )
+
+    demo.add_argument(
+        "--output-dir",
+        default="outputs/demo",
+        help="Directory for generated results",
+    )
+
+    demo.add_argument(
+        "--device",
+        default="auto",
+        help="auto, cpu or cuda",
+    )
+
+    demo.add_argument(
+        "--top-k",
+        type=int,
+        default=5,
+        help="Number of classification predictions",
+    )
+
+    demo.add_argument(
+        "--beam-size",
+        type=int,
+        default=3,
+        help="Beam size for caption generation",
+    )
+
+    demo.add_argument(
+        "--no-show",
+        action="store_true",
+        help="Save visualization without displaying it",
+    )
+
+    demo.set_defaults(func=cmd_demo)
 
     return parser
 
