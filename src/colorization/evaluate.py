@@ -151,7 +151,10 @@ def save_comparison_grid(
             axis.axis("off")
     if title:
         fig.suptitle(title)
-    fig.tight_layout()
+        # Reserve ~0.5 inch at the top so the title does not cover the first row's labels.
+        fig.tight_layout(rect=(0.0, 0.0, 1.0, 1.0 - 0.5 / fig.get_figheight()))
+    else:
+        fig.tight_layout()
 
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
