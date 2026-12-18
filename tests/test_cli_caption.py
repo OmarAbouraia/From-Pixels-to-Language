@@ -137,3 +137,28 @@ def test_evaluate_caption_select_decoding_delegates():
         cli.main(["evaluate", "--task", "caption", "--checkpoint", "run/best.pt", "--select-decoding", "--split", "test"])
     with pytest.raises(SystemExit):
         cli.main(["evaluate", "--checkpoint", "x.pth", "--select-decoding"])
+
+
+def test_train_caption_accepts_the_transformer():
+    with patch("src.captioning.train.train", return_value={}) as run:
+        assert cli.main(["train", "--task", "caption", "--config", TRAIN_CONFIG, "--decoder", "transformer"]) == 0
+    assert run.call_args.args[0]["decoder"] == "transformer"
+    assert run.call_args.args[0]["run_name"] == "captioning_transformer_v2"
+
+
+def test_evaluate_caption_uses_the_requested_device():
+    with patch("src.captioning.inference.evaluate_checkpoint", return_value={"metrics": {}}) as evaluate:
+        cli.main(["evaluate", "--task", "caption", "--checkpoint", "run/best.pt", "--device", "cpu"])
+    assert evaluate.call_args.kwargs["device"] == torch.device("cpu")
+    with patch("src.captioning.inference.load_captioning_model", side_effect=FileNotFoundError("x")) as load:
+        with pytest.raises(SystemExit):
+            cli.main(["evaluate", "--task", "caption", "--checkpoint", "run/best.pt", "--device", "cpu"])
+    assert load.call_args.kwargs["device"] == torch.device("cpu")
+
+
+def test_select_decoding_rejects_a_fixed_beam_size():
+    with patch("src.captioning.inference.select_decoding") as select:
+        with pytest.raises(SystemExit):
+            cli.main(["evaluate", "--task", "caption", "--checkpoint", "run/best.pt", "--select-decoding",
+                      "--beam-size", "5"])
+    select.assert_not_called()

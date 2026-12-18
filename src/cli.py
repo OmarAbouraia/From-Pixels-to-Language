@@ -7,16 +7,22 @@
     python -m src.cli tune    --task classification --config configs/tuning_fine_tuning.yaml --method both
     python -m src.cli track   --runs-dir <runs folder> --tracking-dir outputs/mlflow --export
 
-    python -m src.cli train    --task caption --config configs/captioning_train.yaml [--decoder show_tell] [--resume] [--output-dir DIR]
+    python -m src.cli train    --task caption --config configs/captioning_train.yaml [--decoder attention|show_tell|transformer] [--resume] [--output-dir DIR]
     python -m src.cli predict  --task caption --checkpoint RUN/best.pt --image bird.jpg [--beam-size 3] [--length-penalty 0.0]
     python -m src.cli evaluate --task caption --checkpoint RUN/best.pt --split test [--beam-size 3]
     python -m src.cli evaluate --task caption --checkpoint RUN/best.pt --select-decoding
+
+    python -m src.cli train    --task colorization --config configs/colorization.yaml [--mode finetune] [--resume] [--test | --test-only]
+    python -m src.cli predict  --task colorization --checkpoint best_model.pth --image bird.jpg [--output out.png]
+
+    python -m src.cli demo     --image bird.jpg | --images a.jpg b.jpg [--output-dir outputs/demo] [--no-show]
 
 Design choice: this file only parses arguments and dispatches. Training is
 delegated to the existing src.transfer_learning.train.run_experiment (not
 re-implemented), and model building/loading goes through src.models.
 Captioning (Milestone 2) is a separate branch of train/predict/evaluate that
-delegates to src.captioning.train and src.captioning.inference.
+delegates to src.captioning.train and src.captioning.inference; colorization
+delegates to src.colorization, and demo to src.demo.
 """
 
 import argparse
@@ -28,6 +34,8 @@ import torch
 
 
 from src.utils import set_seed
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 TASKS = ["classification"]
 TASKS_WITH_CAPTION = ["classification", "caption"]    # train, predict, evaluate
@@ -67,7 +75,17 @@ def load_config(path: str | Path) -> dict:
 def resolve_device(name: str) -> torch.device:
     if name == "auto":
         return torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    if name.startswith("cuda") and not torch.cuda.is_available():
+        raise SystemExit(f"error: --device {name} was requested, but CUDA is not available. Use --device cpu or auto.")
     return torch.device(name)
+
+
+def positive_int(text: str) -> int:
+    """argparse type for values that must be at least 1."""
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError(f"must be at least 1, got {value}")
+    return value
 
 
 def get_val_loader(model_name: str, batch_size: int = 32, num_workers: int = 0):
@@ -109,6 +127,11 @@ def cmd_train_colorization(args) -> int:
             "Use --decoder-lr and --encoder-lr instead."
         )
 
+    # load_colorization_config falls back to its defaults when the file is missing,
+    # so a mistyped --config would silently train with the wrong settings.
+    config_path = Path(args.config)
+    if not config_path.is_file() and not (PROJECT_ROOT / config_path).is_file():
+        raise SystemExit(f"error: file not found: {args.config}")
     config = load_colorization_config(args.config)
 
     # Apply CLI overrides while preserving YAML defaults.
@@ -124,7 +147,7 @@ def cmd_train_colorization(args) -> int:
         "scheduler": args.scheduler,
         "encoder_checkpoint": args.encoder_checkpoint,
         "output_dir": args.output_dir,
-        "device": args.device,
+        "device": str(resolve_device(args.device)) if args.device is not None else None,
         "seed": args.seed,
         "max_train_batches": args.max_train_batches,
         "max_val_batches": args.max_val_batches,
@@ -381,6 +404,12 @@ def cmd_predict_caption(args) -> int:
     return 0
 
 def cmd_predict_colorization(args) -> int:
+    _reject_if_set(
+        args,
+        ["top_k", "json", "class_names", "beam_size", "length_penalty"],
+        "do not apply to colorization prediction.",
+    )
+
     from PIL import Image
     import numpy as np
 
@@ -438,6 +467,8 @@ def cmd_predict_colorization(args) -> int:
     return 0
 
 def cmd_demo(args) -> int:
+    from PIL import Image
+
     from src.demo.pipeline import UnifiedDemoPipeline
     from src.demo.visualization import (
         visualize_results,
@@ -455,6 +486,10 @@ def cmd_demo(args) -> int:
         missing = "\n".join(str(path) for path in missing_images)
         raise SystemExit(f"error: image(s) not found:\n{missing}")
 
+    for path in image_paths:
+        with Image.open(path) as image:      # a non-image file raises UnidentifiedImageError (see main)
+            image.verify()
+
     output_dir = Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -463,6 +498,7 @@ def cmd_demo(args) -> int:
     device=resolve_device(args.device),
     top_k=args.top_k,
     beam_size=args.beam_size,
+    class_names_file=args.class_names,
 )
 
     results_by_sample = {}
@@ -531,12 +567,20 @@ def cmd_evaluate_caption(args) -> int:
         "only apply to classification evaluation.",
     )
 
+    # "auto" is already the default of the evaluation functions.
+    device_option = {} if args.device == "auto" else {"device": resolve_device(args.device)}
+
     if args.select_decoding:
         if args.split is not None:
             raise SystemExit(
                 "error: --select-decoding uses val to choose and then "
                 "evaluates test; do not pass --split."
             )
+        _reject_if_set(
+            args,
+            ["beam_size", "length_penalty"],
+            "cannot be combined with --select-decoding, which chooses them.",
+        )
 
         min_distinct_ratio = (
             args.min_distinct_ratio
@@ -548,6 +592,7 @@ def cmd_evaluate_caption(args) -> int:
             args.checkpoint,
             min_distinct_ratio=min_distinct_ratio,
             output_dir=args.output_dir,
+            **device_option,
         )
         print(json.dumps({"chosen": result["chosen"], "test": result["test"]}, indent=2))
         return 0
@@ -570,6 +615,7 @@ def cmd_evaluate_caption(args) -> int:
         beam_size=beam_size,
         output_dir=args.output_dir,
         length_penalty=length_penalty,
+        **device_option,
     )
     print(json.dumps(result["metrics"], indent=2))
     return 0
@@ -624,14 +670,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     def add_model_args(p, tasks=TASKS):
         p.add_argument("--task", choices=tasks, default="classification")
-        p.add_argument("--checkpoint", required=True, help="Path to best_model.pth")
+        p.add_argument("--checkpoint", required=True, help="Path to the trained checkpoint (.pth / .pt) of the selected task")
         p.add_argument("--model", default="resnet18", help="Registered model name")
         p.add_argument("--class-names", default=None,
                        help="Optional JSON list of species names (works offline)")
         p.add_argument("--device", default="auto", help="auto, cpu or cuda")
 
     def add_caption_decoding_args(p):
-        p.add_argument("--beam-size", dest="beam_size", type=int, default=None, help="caption only")
+        p.add_argument("--beam-size", dest="beam_size", type=positive_int, default=None, help="caption only")
         p.add_argument("--length-penalty", dest="length_penalty", type=float, default=None,
                        help="caption only: beam score / length**alpha (0 = off)")
 
@@ -644,7 +690,7 @@ def build_parser() -> argparse.ArgumentParser:
     train.add_argument("--weight-decay", dest="weight_decay", type=float)
     train.add_argument("--output-dir", dest="output_dir")
     train.add_argument("--seed", type=int)
-    train.add_argument("--decoder", choices=["attention", "show_tell"], help="caption only")
+    train.add_argument("--decoder", choices=["attention", "show_tell", "transformer"], help="caption only")
     train.add_argument( "--resume", action="store_true", help="caption/colorization only: resume training",)
         # Colorization-specific training options
     train.add_argument(
@@ -675,16 +721,17 @@ def build_parser() -> argparse.ArgumentParser:
     train.add_argument("--device", help="colorization only: auto, cpu or cuda")
     train.set_defaults(func=cmd_train)
 
-    predict = sub.add_parser("predict", help="Predict the species of one image, or caption it (--task caption)")
+    predict = sub.add_parser("predict", help="Predict the species of one image, caption it (--task caption) "
+                                               "or colorize it (--task colorization)")
     add_model_args(predict, TASKS_WITH_COLORIZATION)
     predict.add_argument("--image", required=True)
     predict.add_argument(
     "--output",
     default=None,
-    help="Colorization only: output image path",
+    help="colorization only: output image path (default outputs/colorization/prediction.jpg)",
 )
-    predict.add_argument("--top-k", type=int, default=None)
-    predict.add_argument("--json", default=None, help="Also save results as JSON")
+    predict.add_argument("--top-k", type=positive_int, default=None, help="classification only (default 5)")
+    predict.add_argument("--json", default=None, help="classification only: also save results as JSON")
     add_caption_decoding_args(predict)
     predict.set_defaults(func=cmd_predict)
 
@@ -765,16 +812,22 @@ def build_parser() -> argparse.ArgumentParser:
 
     demo.add_argument(
         "--top-k",
-        type=int,
+        type=positive_int,
         default=5,
         help="Number of classification predictions",
     )
 
     demo.add_argument(
         "--beam-size",
-        type=int,
+        type=positive_int,
         default=3,
         help="Beam size for caption generation",
+    )
+
+    demo.add_argument(
+        "--class-names",
+        default=None,
+        help="Optional JSON list of species names (works offline)",
     )
 
     demo.add_argument(
@@ -789,8 +842,16 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv=None) -> int:
+    from PIL import UnidentifiedImageError
+
     args = build_parser().parse_args(argv)
-    return args.func(args)
+    # Wrong paths are user errors: print one clear line instead of a traceback.
+    try:
+        return args.func(args)
+    except FileNotFoundError as error:
+        raise SystemExit(f"error: file not found: {error.filename}" if error.filename else f"error: {error}") from error
+    except (FileExistsError, UnidentifiedImageError) as error:
+        raise SystemExit(f"error: {error}") from error
 
 
 if __name__ == "__main__":

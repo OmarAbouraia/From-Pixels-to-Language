@@ -232,3 +232,13 @@ def test_visualization_rejects_empty_results():
             {},
             show=False,
         )
+
+
+def test_classification_title_matches_number_of_predictions():
+    fig = visualize_results(create_sample_results(), show=False)
+
+    titles = [ax.get_title() for ax in fig.axes]
+
+    assert "Top-2 Classification" in titles
+
+    plt.close(fig)

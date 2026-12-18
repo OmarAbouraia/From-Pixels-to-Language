@@ -14,7 +14,7 @@ def _display_image(ax, image, title):
     ax.axis("off")
 
 
-def _display_classification(ax, classification):
+def draw_classification(ax, classification):
     """Display top-k classification predictions as a horizontal bar chart."""
     predictions = classification["predictions"]
 
@@ -32,7 +32,11 @@ def _display_classification(ax, classification):
     ax.invert_yaxis()
 
     ax.set_xlabel("Confidence (%)")
-    ax.set_title("Top-5 Classification", fontsize=12, fontweight="bold")
+    ax.set_title(
+        f"Top-{len(predictions)} Classification",
+        fontsize=12,
+        fontweight="bold",
+    )
 
     max_probability = max(probabilities) if probabilities else 100
     ax.set_xlim(0, max(100, max_probability * 1.15))
@@ -164,7 +168,7 @@ def visualize_multiple_results(
             f"{sample_name} - Colorized",
         )
 
-        _display_classification(
+        draw_classification(
             axes[row, 2],
             classification,
         )

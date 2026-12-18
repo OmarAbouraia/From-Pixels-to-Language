@@ -317,3 +317,48 @@ def test_run_accepts_image_path(tmp_path, monkeypatch):
 
     assert results["original_image"].mode == "RGB"
     assert results["original_image"].size == (300, 200)
+
+
+# --------------------------------------------------
+# 6. Checkpoint Tests
+# --------------------------------------------------
+
+def test_missing_checkpoints_are_all_listed_before_loading(tmp_path, monkeypatch):
+    loader = Mock()
+    monkeypatch.setattr("src.demo.pipeline.load_classifier", loader)
+
+    names = ["classification", "colorization", "show_tell", "attention", "transformer", "encoder"]
+    checkpoints = {name: tmp_path / f"{name}.pt" for name in names}
+    checkpoints["classification"].write_bytes(b"x")
+
+    with pytest.raises(FileNotFoundError) as error:
+        UnifiedDemoPipeline(checkpoints=checkpoints, device="cpu")
+
+    for name in names[1:]:
+        assert f"{name}.pt" in str(error.value)
+    assert "classification.pt" not in str(error.value)
+    loader.assert_not_called()
+
+
+def test_models_load_once_and_captioners_share_the_encoder(tmp_path, monkeypatch):
+    names = ["classification", "colorization", "show_tell", "attention", "transformer", "encoder"]
+    checkpoints = {name: tmp_path / f"{name}.pt" for name in names}
+    for path in checkpoints.values():
+        path.write_bytes(b"x")
+
+    classifier = Mock(return_value=(Mock(), {}))
+    colorizer = Mock(return_value=(Mock(), {}))
+    captioner = Mock(return_value=(Mock(), Mock()))
+    monkeypatch.setattr("src.demo.pipeline.load_classifier", classifier)
+    monkeypatch.setattr("src.demo.pipeline.load_colorization_model", colorizer)
+    monkeypatch.setattr("src.demo.pipeline.load_captioning_model", captioner)
+    monkeypatch.setattr("src.demo.pipeline.load_class_names", lambda **_: ["bird"] * 200)
+
+    UnifiedDemoPipeline(checkpoints=checkpoints, device="cpu")
+
+    assert classifier.call_count == 1
+    assert colorizer.call_count == 1
+    assert [call.kwargs["checkpoint"] for call in captioner.call_args_list] == [
+        checkpoints["show_tell"], checkpoints["attention"], checkpoints["transformer"],
+    ]
+    assert {call.kwargs["encoder_checkpoint"] for call in captioner.call_args_list} == {checkpoints["encoder"]}

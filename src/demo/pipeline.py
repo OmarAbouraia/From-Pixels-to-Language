@@ -24,6 +24,7 @@ from src.captioning.inference import (
     load_captioning_model,
     caption_image,
 )
+from src.captioning.train import encoder_checkpoint_path
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -36,6 +37,10 @@ DEFAULT_CHECKPOINTS = {
     "attention": "checkpoints/captioning/attention_v2_best.pt",
     "transformer": "checkpoints/captioning/transformer_v2_best.pt",
 }
+
+# The caption checkpoints store only their decoders. The frozen Milestone 1
+# encoder they share is a sixth file, whose path is set in this config.
+ENCODER_CONFIG = "configs/milestone_2.yaml"
 
 
 class UnifiedDemoPipeline:
@@ -60,6 +65,14 @@ class UnifiedDemoPipeline:
 
         if checkpoints is not None:
             self.checkpoints.update(checkpoints)
+
+        if "encoder" not in self.checkpoints:
+            self.checkpoints["encoder"] = encoder_checkpoint_path(
+                {"encoder_config": ENCODER_CONFIG}
+            )
+
+        self._check_checkpoints()
+        encoder_path = self._resolve(self.checkpoints["encoder"])
 
         print(f"Initializing pipeline on {self.device}...")
 
@@ -111,6 +124,7 @@ class UnifiedDemoPipeline:
         self.show_tell_model, self.show_tell_vocab = load_captioning_model(
             checkpoint=self._resolve(self.checkpoints["show_tell"]),
             device=self.device,
+            encoder_checkpoint=encoder_path,
         )
 
         print("Loading Attention v2...")
@@ -118,6 +132,7 @@ class UnifiedDemoPipeline:
         self.attention_model, self.attention_vocab = load_captioning_model(
             checkpoint=self._resolve(self.checkpoints["attention"]),
             device=self.device,
+            encoder_checkpoint=encoder_path,
         )
 
         print("Loading Transformer v2...")
@@ -125,9 +140,25 @@ class UnifiedDemoPipeline:
         self.transformer_model, self.transformer_vocab = load_captioning_model(
             checkpoint=self._resolve(self.checkpoints["transformer"]),
             device=self.device,
+            encoder_checkpoint=encoder_path,
         )
 
         print("\nAll models loaded successfully!")
+
+    def _check_checkpoints(self):
+        """List every missing checkpoint at once, before loading anything."""
+        missing = [
+            f"  {name}: {self._resolve(path)}"
+            for name, path in self.checkpoints.items()
+            if not self._resolve(path).is_file()
+        ]
+
+        if missing:
+            raise FileNotFoundError(
+                "missing checkpoint file(s):\n" + "\n".join(missing)
+                + "\nCheckpoints are not stored in Git. "
+                "See 'Unified demo' in README.md for the expected files."
+            )
 
     @staticmethod
     def _resolve(path):

@@ -121,11 +121,15 @@ def caption_with_attention(
     return words, alphas[0].reshape(-1, side, side).cpu()
 
 
-def _load_for_evaluation(checkpoint: str | Path, config: Mapping[str, Any] | str | Path | None) -> dict[str, Any]:
+def _load_for_evaluation(
+    checkpoint: str | Path,
+    config: Mapping[str, Any] | str | Path | None,
+    device: str | torch.device | None = None,
+) -> dict[str, Any]:
     """Model, vocabulary, loaders and raw training captions, loaded once per checkpoint."""
     from .dataset import create_captioning_loaders
 
-    model, vocab = load_captioning_model(checkpoint, config)
+    model, vocab = load_captioning_model(checkpoint, config, device=device)
     state_config = load_checkpoint(checkpoint)["config"]
     train_config = load_train_config(config) if isinstance(config, (str, Path)) else dict(config or state_config)
     train_loader, val_loader, test_loader, loaded_vocab = create_captioning_loaders(_data_config(train_config))
@@ -187,6 +191,7 @@ def evaluate_checkpoint(
     max_batches: int | None = None,
     n_examples: int = 20,
     length_penalty: float = 0.0,
+    device: str | torch.device | None = None,
 ) -> dict[str, Any]:
     """Generate captions for a split, score them, and write ``<split>_beam<k>_metrics.json`` and ``_examples.json``.
 
@@ -197,7 +202,7 @@ def evaluate_checkpoint(
     """
     if split not in SPLITS:
         raise ValueError(f"split must be one of {SPLITS}, got {split!r}")
-    loaded = _load_for_evaluation(checkpoint, config)
+    loaded = _load_for_evaluation(checkpoint, config, device)
     return _evaluate_setting(loaded, split, beam_size, length_penalty, output_dir, max_batches, n_examples)
 
 
@@ -241,13 +246,14 @@ def select_decoding(
     output_dir: str | Path | None = None,
     max_batches: int | None = None,
     n_examples: int = 20,
+    device: str | torch.device | None = None,
 ) -> dict[str, Any]:
     """Score every decoding setting on VAL, choose one with :func:`choose_decoding`, then evaluate TEST once with it.
 
     Writes ``decoding_selection.json`` (validation table, rule, choice, test metrics) and the usual
     per-setting metrics/examples files next to the checkpoint (or in ``output_dir``).
     """
-    loaded = _load_for_evaluation(checkpoint, config)
+    loaded = _load_for_evaluation(checkpoint, config, device)
     keys = ("bleu_1", "bleu_4", "rouge_l", "cider", "grounding_gap", "distinct_captions", "distinct_captions_ratio",
             "distinct_2", "vocab_used", "avg_length", "novelty")
     rows = []

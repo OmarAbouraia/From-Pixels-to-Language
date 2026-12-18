@@ -516,3 +516,55 @@ class CLIArgumentValidationTests(unittest.TestCase):
         
 if __name__ == "__main__":
     unittest.main()
+
+
+class CLIRobustnessTests(unittest.TestCase):
+    """Wrong paths and options give one clear error line, not a traceback."""
+
+    def exit_message(self, *argv):
+        with self.assertRaises(SystemExit) as context:
+            cli.main(list(argv))
+        return str(context.exception)
+
+    def test_missing_checkpoint_and_config_messages(self):
+        for task in ("classification", "caption", "colorization"):
+            message = self.exit_message("predict", "--task", task, "--checkpoint", "no_such.pth",
+                                        "--image", "bird.jpg", "--device", "cpu")
+            self.assertIn("error:", message)
+            self.assertIn("no_such.pth", message)
+        self.assertIn("nope.yaml", self.exit_message("train", "--config", "configs/nope.yaml"))
+
+    def test_colorization_missing_config_does_not_train_with_defaults(self):
+        with patch("src.colorization.train.run_colorization_experiment") as mock_train:
+            message = self.exit_message("train", "--task", "colorization", "--config", "configs/nope.yaml")
+        self.assertIn("nope.yaml", message)
+        mock_train.assert_not_called()
+
+    def test_colorization_train_device_auto_is_resolved(self):
+        with patch("src.colorization.train.run_colorization_experiment", return_value={}) as mock_train:
+            cli.main(["train", "--task", "colorization", "--config",
+                      str(ROOT / "configs" / "colorization.yaml"), "--device", "auto"])
+        torch.device(mock_train.call_args.args[0]["device"])      # "auto" raised RuntimeError here
+        self.assertIn(mock_train.call_args.args[0]["device"], ("cpu", "cuda"))
+
+    def test_colorization_prediction_rejects_other_tasks_options(self):
+        message = self.exit_message("predict", "--task", "colorization", "--checkpoint", "x.pth",
+                                    "--image", "bird.jpg", "--top-k", "3", "--beam-size", "2")
+        self.assertIn("--top-k", message)
+        self.assertIn("--beam-size", message)
+
+    def test_cuda_without_cuda_is_a_clear_error(self):
+        with patch("torch.cuda.is_available", return_value=False):
+            with self.assertRaises(SystemExit) as context:
+                cli.resolve_device("cuda")
+        self.assertIn("CUDA is not available", str(context.exception))
+
+    def test_demo_rejects_bad_input_before_loading_models(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            text_file = Path(tmp) / "notes.jpg"
+            text_file.write_text("not an image")
+            with patch("src.demo.pipeline.UnifiedDemoPipeline") as mock_pipeline:
+                message = self.exit_message("demo", "--image", str(text_file), "--no-show", "--output-dir", tmp)
+                self.assertIn("cannot identify image file", message)
+                self.exit_message("demo", "--image", str(text_file), "--top-k", "0")
+            mock_pipeline.assert_not_called()

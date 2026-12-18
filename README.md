@@ -4,7 +4,30 @@ Deep Learning project: image classification, colorization, and captioning.
 
 ## 1. Project Overview
 
-This project uses the CUB-200-2011 bird dataset for image classification, image colorization, and image captioning. This README section documents **Workstream A: Exploratory Data Analysis (EDA) and the shared data pipeline**.
+This project uses the CUB-200-2011 bird dataset for image classification, image colorization, and image captioning.
+
+### Quick start
+
+From the repository root, with Python 3.10 or newer:
+
+```powershell
+python -m venv .venv
+.venv\Scripts\Activate.ps1          # macOS/Linux: source .venv/bin/activate
+python -m pip install -r requirements.txt
+python -m src.cli --help              # train, predict, evaluate, tune, track, gradcam, demo
+python -m src.cli train --help        # options of one command
+```
+
+| I want to | Command | Section |
+|---|---|---|
+| Run everything on a bird photo | `python -m src.cli demo --image bird.jpg` (or the web GUI) | 15 |
+| Train | `python -m src.cli train --task classification\|caption\|colorization --config ...` | 12, 13, 14 |
+| Run one model on an image | `python -m src.cli predict --task classification\|caption\|colorization --checkpoint ... --image ...` | 12, 13, 14 |
+| Evaluate | `python -m src.cli evaluate --task classification\|caption --checkpoint ...` (colorization: `train --test-only`) | 12, 13, 14 |
+
+Trained checkpoints are **not** in Git: download them separately (section 15 lists the files).
+
+Sections 2 to 11 document **Workstream A: Exploratory Data Analysis (EDA) and the shared data pipeline**.
 
 ## 2. Workstream A Scope
 
@@ -130,10 +153,10 @@ The notebook uses the repository root to locate the centralized `outputs/eda/` d
 Run the unit tests from the repository root:
 
 ```powershell
-python -m unittest discover -s tests -v
+python -m pytest tests -q
 ```
 
-The latest verified run in `.venv` passed all four tests. They check the shared split and data-loader batch contract (image/label shapes and types, pixel range, caption lists, and final partial batch), and reject missing split keys, overlapping indices, and out-of-range indices. The tests mock the Hugging Face dataset; they do not rerun the full EDA audit or test augmentation behavior.
+The data-loader tests (`tests/test_data_loader.py`) check the shared split and data-loader batch contract (image/label shapes and types, pixel range, caption lists, and final partial batch), and reject missing split keys, overlapping indices, and out-of-range indices. The tests mock the Hugging Face dataset; they do not rerun the full EDA audit or test augmentation behavior.
 
 Use the reusable loader from Python:
 
@@ -238,6 +261,7 @@ Outputs in `output_dir`:
 | `comparison.csv` / `comparison.json` | per method: best macro F1 and its config, number of trials, total time, trials and time needed to reach the best |
 | `tuning_comparison.png` | best-so-far score vs trials and vs time, plus the tried configurations |
 
+### Grad-CAM
 
 ```bash
 python -m src.cli gradcam --task classification \
@@ -282,16 +306,17 @@ offline on a CPU without checkpoints.
 ## 13. Milestone 2 — Captioning
 
 Image-to-text generation on CUB-200-2011: the frozen Milestone 1 ResNet18 encoder
-(`src/models/visual_encoder.py`) feeds an LSTM decoder that writes the caption one
+(`src/models/visual_encoder.py`) feeds a decoder that writes the caption one
 token at a time. Code: `src/captioning/`. Data contract (batch format, vocabulary,
 metrics, baselines): `docs/Milestone_2/captioning_data_contract.md`.
 
-Two decoders are trained and compared:
+Three decoders are trained and compared:
 
 | `--decoder` | Model | Encoder output used |
 |---|---|---|
 | `show_tell` | Show and Tell: the image initialises the LSTM state (baseline) | `pooled` `[B, 512]` |
 | `attention` | Show, Attend and Tell: additive attention over 7×7 regions at every word | `layer4` → `[B, 49, 512]` |
+| `transformer` | Transformer decoder with cross-attention over the same 7×7 regions (see `docs/Milestone_2/README_TRANSFORMER_BRANCH.md`) | `layer4` → `[B, 49, 512]` |
 
 ### Setup
 
@@ -357,6 +382,9 @@ python -m src.cli train --task caption --config configs/captioning_train.yaml --
 
 # Show and Tell baseline
 python -m src.cli train --task caption --config configs/captioning_train.yaml --decoder show_tell --output-dir outputs/captioning/runs
+
+# Transformer decoder (the default caption in the demo)
+python -m src.cli train --task caption --config configs/captioning_train.yaml --decoder transformer --output-dir outputs/captioning/runs
 ```
 
 Each run goes to `<output-dir>/captioning_<decoder>_v2/` (round 2; the round-1 runs in
@@ -415,3 +443,97 @@ python -m pytest tests/test_captioning_vocabulary.py tests/test_captioning_datas
 
 They run offline on a CPU with random weights and tiny fake data, so no checkpoint or
 dataset download is needed.
+
+## 14. Milestone 2 — Colorization
+
+Grayscale-to-RGB with a U-Net-style decoder on the shared ResNet18 encoder. Code:
+`src/colorization/`; design, settings and results: `docs/Milestone_2/colorization_model.md`.
+Training needs `checkpoints/finetuning_best_model.pth` (see section 13, Setup).
+
+```bash
+# Train: frozen encoder, or fine-tuned encoder (the reported model). Add --resume to continue a run.
+python -m src.cli train --task colorization --config configs/colorization.yaml --mode frozen
+python -m src.cli train --task colorization --config configs/colorization.yaml --mode finetune
+
+# Score an existing run on the test split (PSNR and MAE); nothing is trained
+python -m src.cli train --task colorization --config configs/colorization.yaml --mode finetune --test-only
+
+# Colorize one image (colour input is converted to grayscale first)
+python -m src.cli predict --task colorization --checkpoint outputs/colorization/finetune/best_model.pth --image path/to/bird.jpg --output outputs/colorization/bird.png
+```
+
+Runs are saved in `outputs/colorization/<mode>/`. There is no `evaluate --task colorization`
+command: use `train --test-only` as above.
+
+## 15. Unified demo
+
+Runs classification, colorization and all three captioning models on one or more images.
+
+### Checkpoints
+
+Checkpoints are **not** in Git. Get them from the team's shared Google Drive and save them
+under these exact names (six files):
+
+| File | Model |
+|---|---|
+| `checkpoints/classification_resnet18_finetune_best.pth` | Fine-tuned ResNet18 classifier |
+| `checkpoints/colorization_finetune_best.pth` | Fine-tuned colorization model (`best_model.pth` of the `finetune` run) |
+| `checkpoints/captioning/show_tell_v2_best.pt` | `best.pt` of `captioning_show_tell_v2` |
+| `checkpoints/captioning/attention_v2_best.pt` | `best.pt` of `captioning_attention_v2` |
+| `checkpoints/captioning/transformer_v2_best.pt` | `best.pt` of `captioning_transformer_v2` |
+| `checkpoints/finetuning_best_model.pth` | Frozen encoder used by all three captioning models (download command and SHA-256 in section 13) |
+
+If any file is missing, the demo lists all the missing ones before it loads anything.
+
+### Run it
+
+```bash
+python -m src.cli demo --image path/to/bird.jpg --output-dir outputs/demo --no-show
+python -m src.cli demo --images bird1.jpg bird2.jpg --output-dir outputs/demo --no-show
+```
+
+`--no-show` only saves the figure; without it a window also opens. Other options: `--top-k`
+(default 5), `--beam-size` (default 3), `--device auto|cpu|cuda`, and
+`--class-names names.json` (a JSON list of 200 names) to work offline.
+
+The models are loaded once, then each image is processed. Output:
+
+```text
+outputs/demo/
+├── demo_results.png                  # one row per image: original, colorized, top-k chart, three captions
+└── colorized/
+    ├── 1_bird1_colorized.png         # <position>_<image name>_colorized.png, 224 x 224
+    └── 2_bird2_colorized.png
+```
+
+The terminal also prints the top species and the three captions for each image. The
+Transformer caption is marked as the default.
+
+### Web GUI (optional)
+
+A small Streamlit page over the same pipeline: upload a bird image, click **Run Analysis**,
+and see the top-5 species, original next to colorized, and the three captions. It needs the
+same six checkpoints. Streamlit is needed only for this page, so it is not in
+`requirements.txt`:
+
+```bash
+python -m pip install streamlit
+python -m streamlit run app.py
+```
+
+### What to expect
+
+| Task | Reported result | Source |
+|---|---|---|
+| Classification (validation) | 67.70% accuracy, 90.90% top-5 (Fine-Tuning run) | `docs/Milestone_1/transfer_learning_handoff.md` |
+| Colorization (test) | PSNR 24.40 dB, MAE 0.0469 (grayscale baseline: 23.12 dB, 0.0580) | `docs/Milestone_2/colorization_model.md` |
+| Captioning (test, greedy) | CIDEr-D: Show-Tell 0.503, Attention 0.415, Transformer 0.433 | `docs/Milestone_2/README_TRANSFORMER_BRANCH.md` |
+
+### Limitations
+
+* The models only know the 200 CUB bird species: any other image still gets a bird species and a bird caption.
+* About one in three validation images gets the wrong top-1 species, so read the top-5 list.
+* Images are resized to 224 × 224, so the colorized output is square and small. Colours are plausible guesses, not the true ones, and tend to be muted.
+* Captions are generic and can name wrong colours or parts. The Transformer is the default because its captions are the most varied; Show and Tell has the best BLEU and CIDEr-D.
+* Species names come from the Hugging Face dataset metadata. Without internet, a cache or `--class-names`, they appear as `class_<number>`.
+* Training on a CPU is very slow. Use a GPU (the Colab notebooks are in `Notebooks/Experiments/`).
