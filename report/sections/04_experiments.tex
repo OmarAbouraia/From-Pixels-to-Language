@@ -1,0 +1,216 @@
+\section{Experiments}
+
+\subsection{Settings}
+
+Seed 42 is used everywhere, and models are selected on validation data only. The transfer-learning,
+hyperparameter and Transformer runs used a Google Colab Tesla T4; the CNN from scratch was trained on Kaggle.
+
+\begin{table}[H]
+\centering
+\small
+\caption{Training settings.}
+\label{tab:settings}
+\begin{tabularx}{\linewidth}{lXXXX}
+\toprule
+ & CNN from scratch & ResNet18 & Colorization & Captioning\\
+\midrule
+Loss & Cross-entropy, label smoothing 0.1 & Cross-entropy & L1 & Cross-entropy, teacher forcing\\
+Optimizer & AdamW & Adam & Adam & Adam\\
+Learning rate & $3\times10^{-3}$ & $10^{-3}$ (frozen), $10^{-4}$ (fine-tuned) & $10^{-3}$ decoder,
+  $10^{-4}$ encoder & $4\times10^{-4}$\\
+Schedule & 5-epoch warmup, then cosine & none & cosine & halve when validation loss stalls for 2 epochs\\
+Weight decay & $10^{-4}$ & 0 & 0 & 0\\
+Epochs & 90 & 10 & 15 & at most 30\\
+Batch size & 32 & 32 & 32 & 32\\
+Selected by & validation accuracy & validation loss & validation PSNR & validation loss\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Colorization and captioning use mixed precision on the GPU. Captioning also clips gradients at norm 5 and stops
+early after 5 epochs without improvement. The Attention model has an extra loss term that encourages it to look
+at every region at some point.
+
+\subsection{From scratch against transfer learning}
+
+\begin{table}[H]
+\centering
+\caption{Classification on the validation split (1,198 images).}
+\label{tab:cls}
+\begin{tabular}{lrrrrr}
+\toprule
+Model & Epochs & Loss & Accuracy & Top-5 & Macro F1\\
+\midrule
+CNN from scratch & 90 & -- & 48.83\% & -- & --\\
+ResNet18, feature extraction & 10 & 1.6689 & 54.76\% & 84.81\% & 53.92\%\\
+\textbf{ResNet18, fine-tuning} & 10 & \textbf{1.3116} & \textbf{67.70\%} & \textbf{90.90\%} & \textbf{67.48\%}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Pretraining matters more than training time.} Training only the last layer of a pretrained network for 10
+epochs already beats a network of similar size trained from scratch for 90 epochs.
+
+\textbf{Fine-tuning helps further.} It fixes 237 validation images that feature extraction gets wrong and breaks
+82, a net gain of 155. Macro F1 improves for 144 species and drops for 48.
+
+\textbf{Both approaches overfit.} Training accuracy reaches 99.4\% for fine-tuning and almost 100\% for the CNN
+from scratch, as expected with about 24 images per species.
+
+\begin{figure}[H]
+\centering
+\begin{subfigure}{0.49\linewidth}
+\includegraphics[width=\linewidth]{transfer_2.png}
+\end{subfigure}\hfill
+\begin{subfigure}{0.49\linewidth}
+\includegraphics[width=\linewidth]{transfer_4.png}
+\end{subfigure}
+\caption{Feature extraction against fine-tuning: validation loss and accuracy.}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\begin{subfigure}{0.49\linewidth}
+\includegraphics[width=\linewidth]{cnn_v3_loss_curve.png}
+\end{subfigure}\hfill
+\begin{subfigure}{0.49\linewidth}
+\includegraphics[width=\linewidth]{cnn_v3_accuracy_curve.png}
+\end{subfigure}
+\caption{CNN from scratch: loss and accuracy over 90 epochs.}
+\end{figure}
+
+Table~\ref{tab:clstest} compares the two approaches on the official test split, which was not used for training or
+model selection. The fine-tuned ResNet18 leads by 18.45 points, about the same gap as on validation.
+
+\begin{table}[H]
+\centering
+\caption{Classification on the official test split (5,794 images).}
+\label{tab:clstest}
+\begin{tabular}{lrrr}
+\toprule
+Model & Accuracy & Top-5 & Macro F1\\
+\midrule
+CNN from scratch & 50.64\% & -- & 50.52\%\\
+\textbf{ResNet18, fine-tuning} & \textbf{69.09\%} & \textbf{90.56\%} & --\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Colorization: frozen against fine-tuned encoder}
+
+\begin{table}[H]
+\centering
+\caption{Colorization results. Higher PSNR and lower MAE are better.}
+\label{tab:color}
+\begin{tabular}{lrrrr}
+\toprule
+ & \multicolumn{2}{c}{Validation} & \multicolumn{2}{c}{Test}\\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+Model & PSNR (dB) & MAE & PSNR (dB) & MAE\\
+\midrule
+Grayscale copied to RGB (baseline) & 23.19 & 0.0582 & 23.12 & 0.0580\\
+Frozen encoder (epoch 14) & 24.44 & 0.0469 & -- & --\\
+\textbf{Fine-tuned encoder (epoch 12)} & \textbf{24.57} & \textbf{0.0463} & \textbf{24.40} & \textbf{0.0469}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Fine-tuning the encoder adds 0.13~dB on validation. Only the chosen model was scored on the test split, where it
+gains 1.28~dB over the baseline and lowers the error by 19\%. Fine-tuning overfits mildly: the training loss kept
+falling after epoch 12, but the validation PSNR did not improve (Figure~\ref{fig:colorcurves}). It also trains far
+more parameters: 14,413,891, against 3,237,379 with the encoder frozen.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.95\linewidth]{colorization_curves.png}
+\caption{Colorization with a fine-tuned encoder: training loss and validation MAE (left), validation PSNR (right).
+The model passes the grayscale baseline after two to three epochs.}
+\label{fig:colorcurves}
+\end{figure}
+
+\subsection{Captioning: three decoders}
+
+\begin{table}[H]
+\centering
+\small
+\caption{Captioning on the validation split at the selected epoch, with greedy decoding. Read from the training
+history stored in each checkpoint.}
+\label{tab:capval}
+\begin{tabular}{lrrrrrr}
+\toprule
+Model & Epoch & Loss & CIDEr-D & BLEU-4 & Distinct captions & Ratio\\
+\midrule
+Show-and-Tell & 29 & 2.2045 & \textbf{0.503} & \textbf{0.535} & 221 & 18.4\%\\
+Attention & 30 & 2.2017 & 0.414 & 0.480 & 325 & 27.1\%\\
+Transformer & 30 & \textbf{2.1729} & 0.429 & 0.488 & \textbf{440} & \textbf{36.7\%}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[H]
+\centering
+\caption{Captioning on the test split (5,794 images), greedy decoding, 10 references per image.}
+\label{tab:captest}
+\begin{tabular}{lrrr}
+\toprule
+Metric & Show-and-Tell & Attention & Transformer\\
+\midrule
+BLEU-1 & \textbf{0.9038} & 0.8930 & 0.8863\\
+BLEU-2 & \textbf{0.7789} & 0.7555 & 0.7566\\
+BLEU-3 & \textbf{0.6460} & 0.6124 & 0.6186\\
+BLEU-4 & \textbf{0.5245} & 0.4806 & 0.4899\\
+ROUGE-L & \textbf{0.6248} & 0.5980 & 0.6067\\
+CIDEr-D & \textbf{0.5026} & 0.4150 & 0.4330\\
+Grounding gap & \textbf{0.2993} & 0.2561 & 0.2841\\
+\midrule
+Distinct captions & 401 & 717 & \textbf{1,215}\\
+Distinct-caption ratio & 6.9\% & 12.4\% & \textbf{21.0\%}\\
+Vocabulary used (words) & 51 & 62 & \textbf{84}\\
+Novelty & 67.9\% & \textbf{82.8\%} & 65.4\%\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{The simplest decoder matches the references best; the largest one is the most varied.} The Transformer
+has the lowest validation loss and writes three times as many distinct test captions as Show-and-Tell, but its
+overlap scores are lower. Section~\ref{sec:metrics} shows why overlap alone is not enough on this dataset.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\linewidth]{captioning_curves.png}
+\caption{Round-2 captioning runs up to the selected epoch. CIDEr-D jumps from epoch to epoch, and its peaks often
+coincide with fewer distinct captions. The validation loss is much smoother.}
+\label{fig:capcurves}
+\end{figure}
+
+\subsection{Captioning: choosing the decoding}
+
+Greedy decoding and beam search were compared on validation. The rule was set beforehand: take the best CIDEr-D among
+the settings that keep at least 10\% distinct captions.
+
+\begin{table}[H]
+\centering
+\small
+\caption{Decoding comparison on validation (1,198 images). Greedy scores differ slightly from
+Table~\ref{tab:capval} because they come from a separate evaluation run.}
+\label{tab:decoding}
+\begin{tabular}{llrrrrr}
+\toprule
+Model & Decoding & CIDEr-D & BLEU-4 & Distinct & Ratio & Novelty\\
+\midrule
+Show-and-Tell & \textbf{greedy (chosen)} & 0.504 & 0.536 & \textbf{220} & \textbf{18.4\%} & 65.8\%\\
+ & beam 3 & \textbf{0.723} & \textbf{0.663} & 39 & 3.3\% & 0.3\%\\
+ & beam 3, length penalty 0.7 & 0.718 & 0.657 & 41 & 3.4\% & 0.3\%\\
+\midrule
+Attention & \textbf{greedy (chosen)} & 0.414 & 0.479 & \textbf{321} & \textbf{26.8\%} & 82.0\%\\
+ & beam 3 & \textbf{0.748} & \textbf{0.662} & 57 & 4.8\% & 1.3\%\\
+ & beam 3, length penalty 0.7 & 0.747 & 0.659 & 59 & 4.9\% & 1.3\%\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Beam search wins the score and loses the captions.} It raises CIDEr-D by 43\% for Show-and-Tell and 81\% for
+Attention. But it leaves only 39 and 57 different sentences for 1,198 images, and about 99\% of them are copied from
+the training captions. Both beam settings miss the 10\% limit, so greedy decoding was chosen for both models. The
+length penalty changes almost nothing. The Transformer is scored with greedy decoding too, so that all three are
+compared under the same setting.

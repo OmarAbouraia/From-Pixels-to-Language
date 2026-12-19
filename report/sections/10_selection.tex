@@ -1,0 +1,33 @@
+\section{Final Model Selection}
+
+\begin{table}[H]
+\centering
+\small
+\caption{Final model per task.}
+\begin{tabularx}{\linewidth}{llX}
+\toprule
+Task & Final model & Reason\\
+\midrule
+Classification & ResNet18, fine-tuned & Lowest validation loss and best validation accuracy, top-5 and macro F1. No
+  tuned setting beat it\\
+Colorization & Fine-tuned encoder & Highest validation PSNR. The test split was scored only for this model\\
+Captioning & Show-and-Tell & Best BLEU, ROUGE-L, CIDEr-D and grounding gap\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\textbf{Captioning.} Show-and-Tell is the final model. Selected by validation CIDEr-D among models meeting the diversity
+floor; by validation loss alone the Transformer would be chosen, and the demo shows it as default because it is the most
+diverse.
+
+\begin{itemize}
+\item \textbf{Diversity floor:} at least 10\% distinct captions on validation. All three models pass it with greedy
+  decoding. The floor was first written for choosing the decoding; we apply the same rule to choose the model.
+\item \textbf{Validation CIDEr-D:} 0.503 for Show-and-Tell, 0.429 for the Transformer and 0.414 for Attention
+  (Table~\ref{tab:capval}). The test scores agree.
+\item \textbf{Validation loss:} 2.1729 for the Transformer against 2.2045 for Show-and-Tell.
+\item \textbf{Diversity on test:} 1,215 distinct captions for the Transformer against 401 for Show-and-Tell, whose share
+  falls to 6.9\% on this larger split.
+\end{itemize}
+
+The demo always shows all three captions side by side.

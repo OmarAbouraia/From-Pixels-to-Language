@@ -1,0 +1,164 @@
+\section{Evaluation}
+\label{sec:metrics}
+
+\subsection{Classification}
+
+\begin{table}[H]
+\centering
+\small
+\caption{Classification metrics and the score of the final model on validation.}
+\begin{tabularx}{\linewidth}{lrX}
+\toprule
+Metric & Score & What it measures\\
+\midrule
+Accuracy & 67.70\% & Share of images whose first guess is right\\
+Top-5 accuracy & 90.90\% & Share of images with the right species among the first five guesses\\
+Macro precision & 70.87\% & When the model names a species, how often it is right; averaged over species\\
+Macro recall & 67.68\% & How many images of a species are found; averaged over species\\
+Macro F1 & 67.48\% & Balance of the two; every species counts equally\\
+Weighted F1 & 67.49\% & The same, weighted by the number of images per species\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\textbf{The right answer is usually close.} The gap between accuracy and top-5 shows that most mistakes are
+between a few candidates. The most frequent confusions are between look-alikes, such as Barn Swallow and Cliff
+Swallow, Common Raven and White-necked Raven, or Red-legged Kittiwake and Common Tern.
+
+\textbf{Some species fail completely.} American Crow, Boat-tailed Grackle and Brewer Sparrow have zero recall.
+Per-species scores are noisy, because each species has only six validation images.
+
+Macro and weighted scores are almost equal because the classes are balanced.
+
+\subsection{Colorization}
+
+\begin{itemize}
+\item \textbf{PSNR} (dB, higher is better) is a logarithmic measure of the squared pixel error.
+\item \textbf{MAE} (lower is better) is the average absolute difference per pixel and channel, on a 0 to 1 scale.
+\end{itemize}
+
+Both are computed per image and then averaged. The final model scores 24.40~dB and 0.0469 on test.
+
+\textbf{The baseline is already high.} A gray copy scores 23.12~dB, because most of the pixel error is about
+brightness, which the input gives away. The gain of 1.28~dB has to be read against that baseline.
+
+\textbf{The gain is uneven.} The model beats the gray copy on 71.2\% of test images, with a median gain of
+1.63~dB. It gains most on birds against open sky, and loses on photos that are nearly gray in reality, where any
+added color counts as an error.
+
+\begin{figure}[H]
+\centering
+\begin{subfigure}{0.48\linewidth}
+\centering
+\includegraphics[width=\linewidth,height=0.72\textheight,keepaspectratio]{colorization_test_random.jpg}
+\caption{Random test images}
+\end{subfigure}\hfill
+\begin{subfigure}{0.48\linewidth}
+\centering
+\includegraphics[width=\linewidth,height=0.72\textheight,keepaspectratio]{colorization_test_examples.jpg}
+\caption{Examples saved by the test run}
+\end{subfigure}
+\caption{Grayscale input, prediction, original. Sky and foliage get plausible colors; bright plumage comes out muted.
+The images on the right are all dark seabirds over water or sky. Their scores are mostly above average, so they are
+not representative.}
+\label{fig:color}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\begin{subfigure}{0.48\linewidth}
+\includegraphics[width=\linewidth,height=0.5\textheight,keepaspectratio]{colorization_test_best.jpg}
+\caption{Largest gains over grayscale}
+\end{subfigure}\hfill
+\begin{subfigure}{0.48\linewidth}
+\includegraphics[width=\linewidth,height=0.5\textheight,keepaspectratio]{colorization_test_worst.jpg}
+\caption{Smallest gains}
+\end{subfigure}
+\caption{Where the colorization model gains most and least.}
+\end{figure}
+
+\subsection{Captioning}
+
+\begin{table}[H]
+\centering
+\small
+\caption{Captioning metrics.}
+\begin{tabularx}{\linewidth}{lX}
+\toprule
+Metric & What it measures\\
+\midrule
+BLEU-1 to 4~\cite{papineni2002bleu} & Share of generated word sequences (1 to 4 words) found in the references\\
+ROUGE-L~\cite{lin2004rouge} & Longest shared word sequence with the closest reference\\
+CIDEr-D~\cite{vedantam2015cider} & Similarity to the references, giving more weight to rare, specific phrases\\
+Distinct captions & How many different sentences the model writes\\
+Vocabulary used & How many different words it uses\\
+Novelty & Share of captions not copied from the training set\\
+Grounding gap & CIDEr-D with the right references minus CIDEr-D with another image's references. Zero means the
+  caption does not depend on the image\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\textbf{On CUB, one repeated sentence beats human captions.} Table~\ref{tab:baselines} scores captions that
+involve no model at all. Repeating the most frequent training caption for every image beats a real human caption of
+that image on every overlap metric, including CIDEr-D.
+
+\begin{table}[H]
+\centering
+\small
+\caption{Baselines without a model (validation, 1,198 images, 9 references per image).}
+\label{tab:baselines}
+\begin{tabularx}{\linewidth}{Xrrrrr}
+\toprule
+Caption used & BLEU-1 & BLEU-4 & ROUGE-L & CIDEr-D & Distinct\\
+\midrule
+Human, same image & 0.733 & 0.232 & 0.462 & 0.228 & 1,197\\
+Human, random other image & 0.634 & 0.133 & 0.401 & 0.062 & 1,197\\
+Constant: ``this bird has a white belly and black wings'' & 0.773 & 0.434 & 0.566 & 0.147 & 1\\
+Most frequent: ``this bird has wings that are brown and has a white belly'' & \textbf{0.870} & \textbf{0.568} &
+  \textbf{0.697} & \textbf{0.418} & 1\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+This is why we never report one caption score alone. A useful model needs a good CIDEr-D, many distinct captions
+and a clearly positive grounding gap.
+
+\textbf{How to read our results.} All three models have a grounding gap of 0.26 to 0.30, so their captions do
+depend on the image; a constant caption scores exactly 0. Diversity is the weak point: even the Transformer writes
+only 1,215 distinct captions for 5,794 images, while human captions are almost all different. The baselines use
+another split and 9 references instead of 10, so they are context, not a ranking against
+Table~\ref{tab:captest}.
+
+\textbf{Examples.} These are greedy captions for test images.
+
+\begin{table}[H]
+\centering
+\small
+\caption{Generated captions and one human reference.}
+\begin{tabularx}{\linewidth}{lXXXX}
+\toprule
+Image & Show-and-Tell & Attention & Transformer & Reference\\
+\midrule
+912 & this bird has a red crown, a white belly, and a brown back. & this bird has a red crown, a black bill, and a
+  red breast & this bird has a red crown, a short bill, and a red breast & a small bird with a red breast and brown
+  wings and a small bill\\
+\addlinespace
+5238 & this bird has wings that are black and has a yellow belly & this bird has a yellow belly and breast with a
+  short pointy bill. & this bird is yellow with black and has a very short beak. & this bright little yellow bird
+  has wings of black and yellow, \dots\\
+\addlinespace
+1791 & this bird has wings that are grey and has a white belly & this bird has a white belly and breast with a
+  black crown and a white throat. & this bird has a white crown, a yellow bill, and a white belly. & the bird has a
+  white crown and a long yellow bill.\\
+\addlinespace
+5543 & this bird has a black crown, a white belly, and a red crown. & this bird has a red crown, black primaries,
+  and a white belly. & this bird has a red crown, black and white primaries, and a white belly. & this small bird
+  has a white belly, black wings with spotted white wing bars, \dots\ and a red nape.\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+The main colors are usually right. Typical errors are contradictions (a black crown and a red crown, image 5543),
+wrong part colors (the black crown in image 1791), and repeated details: for image 2253 the Transformer wrote
+``a white throat, and a white throat''.

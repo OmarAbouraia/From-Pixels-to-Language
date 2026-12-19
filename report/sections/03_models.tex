@@ -1,0 +1,164 @@
+\section{Models}
+
+\subsection{Classification}
+
+\textbf{Residual CNN from scratch (CNN V3).} V1 and V2 were earlier iterations of this network on the same data and
+split. Their code and results are not kept in the repository, so we describe and report only V3, the final version
+(Table~\ref{tab:v3}).
+
+\begin{table}[H]
+\centering
+\small
+\caption{CNN V3 for a $224\times224$ RGB input.}
+\label{tab:v3}
+\begin{tabular}{lll}
+\toprule
+Part & Layers & Output\\
+\midrule
+Stem & two $3\times3$ convolutions, the first with stride 2 & $64\times112\times112$\\
+Stage 1 & 2 residual blocks & $64\times112\times112$\\
+Stage 2 & 2 residual blocks, the first with stride 2 & $128\times56\times56$\\
+Stage 3 & 2 residual blocks, the first with stride 2 & $256\times28\times28$\\
+Stage 4 & 2 residual blocks, the first with stride 2 & $512\times14\times14$\\
+Classifier & global average pooling, dropout 0.3, linear layer & 200 scores\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{itemize}
+\item \textbf{Residual blocks.} Each block has two $3\times3$ convolutions with batch normalization and ReLU, plus a
+  skip connection. The skip uses a $1\times1$ convolution when the size changes. Skips let gradients reach the early
+  layers, which matters when nothing is pretrained.
+\item \textbf{Gentle downsampling.} There is no max pooling after the stem, so the first stage still works at
+  $112\times112$, where small plumage details are visible.
+\item \textbf{Regularization.} Dropout, label smoothing, weight decay and stronger augmentation fight overfitting on
+  about 24 images per species.
+\item \textbf{Size.} V3 has 11,308,424 parameters, about as many as ResNet18. The comparison with transfer learning
+  is therefore about pretraining rather than size.
+\end{itemize}
+
+\textbf{ResNet18 with transfer learning}~\cite{he2016resnet}. The network is initialized with ImageNet
+weights~\cite{deng2009imagenet} and its last layer is replaced by a 200-class layer (11,279,112 parameters). We
+compare two modes:
+\begin{itemize}
+\item \textbf{Feature extraction:} the backbone is frozen and only the new layer is trained.
+\item \textbf{Fine-tuning:} all layers are trained, with a smaller learning rate.
+\end{itemize}
+
+\subsection{Shared visual encoder}
+
+The fine-tuned ResNet18 without its classification layer (11,176,512 parameters) serves the next two tasks. It
+returns feature maps at five depths and a pooled vector (Table~\ref{tab:features}). It normalizes its input
+itself and repeats a grayscale channel three times, so both tasks feed it plain images in $[0,1]$.
+
+\begin{table}[H]
+\centering
+\caption{Encoder outputs for a $224\times224$ input.}
+\label{tab:features}
+\begin{tabular}{lll}
+\toprule
+Feature & Shape & Used by\\
+\midrule
+stem & $64\times112\times112$ & colorization\\
+layer1 & $64\times56\times56$ & colorization\\
+layer2 & $128\times28\times28$ & colorization\\
+layer3 & $256\times14\times14$ & colorization\\
+layer4 & $512\times7\times7$ & colorization, Attention, Transformer\\
+pooled & $512$ & Show-and-Tell\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Colorization}
+
+The model is an encoder--decoder with skip connections in the style of U-Net~\cite{ronneberger2015unet}
+(Figure~\ref{fig:unet}). The decoder has 3,237,379 parameters.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[node distance=5mm and 10mm, io/.append style={minimum width=32mm},
+  enc/.append style={minimum width=32mm}, dec/.append style={minimum width=40mm}]
+\node[io] (g) {Grayscale input\\$1\times224\times224$};
+\node[enc, below=of g] (s) {stem\\64 @ 112};
+\node[enc, below=of s] (l1) {layer1\\64 @ 56};
+\node[enc, below=of l1] (l2) {layer2\\128 @ 28};
+\node[enc, below=of l2] (l3) {layer3\\256 @ 14};
+\node[enc, below=of l3] (l4) {layer4\\512 @ 7};
+\node[dec, right=22mm of l3] (u3) {up3\\256 @ 14};
+\node[dec, right=22mm of l2] (u2) {up2\\128 @ 28};
+\node[dec, right=22mm of l1] (u1) {up1\\64 @ 56};
+\node[dec, right=22mm of s] (u0) {up0\\64 @ 112};
+\node[dec, right=22mm of g] (f) {final 32 @ 224\\$1\times1$ conv, sigmoid};
+\node[io, right=of f] (o) {RGB output\\$3\times224\times224$};
+\draw[arr] (g) -- (s);
+\draw[arr] (s) -- (l1);
+\draw[arr] (l1) -- (l2);
+\draw[arr] (l2) -- (l3);
+\draw[arr] (l3) -- (l4);
+\draw[arr] (l4) -| (u3);
+\draw[arr] (u3) -- (u2);
+\draw[arr] (u2) -- (u1);
+\draw[arr] (u1) -- (u0);
+\draw[arr] (u0) -- (f);
+\draw[arr] (f) -- (o);
+\draw[arr,dashed] (l3) -- (u3);
+\draw[arr,dashed] (l2) -- (u2);
+\draw[arr,dashed] (l1) -- (u1);
+\draw[arr,dashed] (s) -- (u0);
+\draw[arr,dashed] (g) -- (f);
+\end{tikzpicture}
+\caption{Colorization model. Labels give channels @ resolution. Solid: main path. Dashed: skip connections.}
+\label{fig:unet}
+\end{figure}
+
+\begin{itemize}
+\item \textbf{Bilinear upsampling and convolution} replace transposed convolution, to avoid checkerboard
+  artifacts.
+\item \textbf{The grayscale input is a skip connection to the last block.} It already holds the sharp edges and
+  exact brightness, so the decoder mainly has to add color.
+\item \textbf{Two versions} are compared: frozen encoder and fine-tuned encoder.
+\end{itemize}
+
+\subsection{Captioning}
+
+All three captioning models use the same frozen encoder and vocabulary, and differ only in the decoder. They
+generate one word at a time, from \code{<START>} until \code{<END>} or 40 tokens.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[node distance=7mm and 9mm]
+\node[io] (i) {Photo};
+\node[enc, right=of i] (e) {Frozen\\ResNet18};
+\node[dec, right=26mm of e] (b) {\textbf{Attention}: LSTM looks at\\the 49 regions at every word};
+\node[dec, above=of b] (a) {\textbf{Show-and-Tell}: pooled vector\\only sets the first LSTM state};
+\node[dec, below=of b] (c) {\textbf{Transformer}: 3 layers with\\cross-attention to 49 regions};
+\node[io, right=of b] (w) {Next word};
+\draw[arr] (i) -- (e);
+\draw[arr] (e) |- node[pos=0.75,above,font=\scriptsize]{pooled, 512} (a);
+\draw[arr] (e) -- node[above,font=\scriptsize]{$49\times512$} (b);
+\draw[arr] (e) |- node[pos=0.75,below,font=\scriptsize]{$49\times512$} (c);
+\draw[arr] (a) -| (w);
+\draw[arr] (b) -- (w);
+\draw[arr] (c) -| (w);
+\end{tikzpicture}
+\caption{The three caption decoders on the same frozen encoder.}
+\end{figure}
+
+\textbf{Show-and-Tell}~\cite{vinyals2015showtell} (2,985,084 trainable parameters). The pooled image vector sets
+the initial state of an LSTM (embedding 256, hidden size 512, dropout 0.5). The decoder never sees the image
+again.
+
+\textbf{Show, Attend and Tell}~\cite{xu2015showattend} (4,559,229 trainable parameters). Before every word, the
+LSTM weighs the 49 image regions $f_i$ with additive attention and reads their gated average:
+\begin{align*}
+\alpha_{t} &= \mathrm{softmax}_i\big(w^\top\tanh(W_f f_i + W_h h_{t-1})\big), &
+z_t &= \sigma\big(f_\beta(h_{t-1})\big)\odot\textstyle\sum_i \alpha_{t,i} f_i,\\
+h_t &= \mathrm{LSTM}\big([E(w_{t-1});\,z_t],\,h_{t-1}\big). &&
+\end{align*}
+
+\textbf{Transformer}~\cite{vaswani2017attention} (14,098,044 trainable parameters). Three decoder layers with
+model size 512, 8 heads, feed-forward size 2,048 and dropout 0.1. Each layer applies masked self-attention to the
+words so far, then cross-attention to the 49 regions. Word and region positions use learned embeddings.
+
+Show-and-Tell is the baseline. The Attention model tests whether looking at image regions helps. The Transformer
+tests whether a stronger language decoder helps on the same image features.

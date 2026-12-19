@@ -1,0 +1,118 @@
+\section{Hyperparameter Tuning}
+
+\subsection{Setup}
+
+We tuned the learning rate and weight decay of the fine-tuned ResNet18, with grid search and random
+search~\cite{bergstra2012random}. Everything else is fixed: model, split, augmentation, batch size 32 and seed 42.
+Both methods get the same budget of six trials of five epochs each, selected by validation macro F1.
+
+\begin{table}[H]
+\centering
+\caption{Search spaces.}
+\begin{tabular}{lll}
+\toprule
+ & Grid search & Random search\\
+\midrule
+Learning rate & $3\times10^{-5},\ 10^{-4},\ 3\times10^{-4}$ & log-uniform in $[10^{-5}, 10^{-3}]$\\
+Weight decay & $0,\ 10^{-3}$ & log-uniform in $[10^{-6}, 10^{-2}]$\\
+Trials & 6 & 6\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{All trials}
+
+\begin{table}[H]
+\centering
+\small
+\caption{Every tuning trial on validation, at its best epoch. The best trial of each method is in bold.}
+\label{tab:trials}
+\begin{tabular}{lrrrrrrr}
+\toprule
+Trial & Learning rate & Weight decay & Best epoch & Loss & Accuracy & Macro F1 & Time (s)\\
+\midrule
+Grid 1 & $3\times10^{-5}$ & 0 & 5 & 2.9421 & 45.41\% & 42.20\% & 230.2\\
+Grid 2 & $3\times10^{-5}$ & $10^{-3}$ & 5 & 2.9469 & 45.41\% & 42.28\% & 237.9\\
+\textbf{Grid 3} & $10^{-4}$ & 0 & 5 & 1.6793 & 61.10\% & \textbf{60.60\%} & 244.5\\
+Grid 4 & $10^{-4}$ & $10^{-3}$ & 5 & 1.6992 & 61.02\% & 60.42\% & 239.5\\
+Grid 5 & $3\times10^{-4}$ & 0 & 5 & 1.5895 & 57.85\% & 56.84\% & 238.7\\
+Grid 6 & $3\times10^{-4}$ & $10^{-3}$ & 5 & 1.7356 & 55.84\% & 54.66\% & 241.6\\
+\midrule
+Random 1 & $4.88\times10^{-4}$ & $1.08\times10^{-3}$ & 4 & 2.0672 & 44.57\% & 41.93\% & 230.1\\
+Random 2 & $6.94\times10^{-5}$ & $1.09\times10^{-5}$ & 5 & 1.9141 & 60.60\% & 59.70\% & 236.6\\
+Random 3 & $1.05\times10^{-4}$ & $4.17\times10^{-5}$ & 5 & 1.6587 & 60.77\% & 60.00\% & 238.8\\
+Random 4 & $3.69\times10^{-4}$ & $1.63\times10^{-5}$ & 4 & 1.6585 & 54.92\% & 53.80\% & 231.2\\
+\textbf{Random 5} & $8.98\times10^{-5}$ & $2.16\times10^{-4}$ & 5 & 1.7349 & 61.19\% & \textbf{60.54\%} & 231.8\\
+Random 6 & $6.55\times10^{-4}$ & $1.04\times10^{-4}$ & 4 & 2.1480 & 43.66\% & 41.28\% & 236.1\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{The learning rate matters most.} In the grid, macro F1 moves by about 18 points between learning rates, and by
+at most 2.2 points between weight decays. The best range is $7\times10^{-5}$ to $10^{-4}$: every trial there reaches
+at least 59.7\%. Lower rates learn too slowly for five epochs, and higher ones lose accuracy.
+
+\textbf{Loss and macro F1 disagree.} Grid trial 5 has the lowest loss of all, yet its macro F1 is almost 4 points below
+the best. Selecting by loss would have chosen another setting.
+
+\subsection{Grid search against random search}
+
+\begin{table}[H]
+\centering
+\caption{Best of each method under an equal budget.}
+\begin{tabular}{lrr}
+\toprule
+ & Grid search & Random search\\
+\midrule
+Best macro F1 & \textbf{60.60\%} & 60.54\%\\
+Accuracy of that trial & 61.10\% & \textbf{61.19\%}\\
+Best learning rate & $1\times10^{-4}$ & $8.98\times10^{-5}$\\
+Best weight decay & 0 & $2.16\times10^{-4}$\\
+Mean macro F1 of all trials & 52.83\% & \textbf{52.87\%}\\
+\midrule
+Trials & 6 & 6\\
+Found at trial & \textbf{3} & 5\\
+Time to best & \textbf{11.9 min} & 19.5 min\\
+Total time & 23.9 min & \textbf{23.4 min}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\linewidth]{tuning_comparison.png}
+\caption{Best macro F1 so far against trials (left) and time (middle), and all tried settings (right, color is macro
+F1). Random search gets close to its best in trial 2, grid search in trial 3.}
+\end{figure}
+
+\textbf{The two methods tie.} A gap of 0.06 points is far too small to rank them on 1,198 images with one seed. What
+matters is that both found a learning rate close to $10^{-4}$. The time to the best trial depends on the order of the
+trials, so it does not show that one method is faster.
+
+\textbf{The method choice would matter more with more parameters.} With two parameters, a hand-picked grid near a
+known good value is already strong. Random search tests a new value of each parameter in every trial, which pays
+off when many parameters are tuned and few matter.
+
+\subsection{Baseline against tuned}
+
+Both searches point to the learning rate of the original baseline. A separate experiment varied weight decay with
+the full 10 epochs.
+
+\begin{table}[H]
+\centering
+\caption{Weight decay with fine-tuning, learning rate $10^{-4}$, 10 epochs.}
+\label{tab:wd}
+\begin{tabular}{lrrrr}
+\toprule
+Weight decay & Validation loss & Accuracy & Top-5 & Macro F1\\
+\midrule
+\textbf{0 (baseline)} & \textbf{1.3116} & \textbf{67.70\%} & \textbf{90.90\%} & \textbf{67.48\%}\\
+$10^{-4}$ & 1.3422 & 65.86\% & 89.23\% & 65.91\%\\
+$10^{-3}$ & 1.3405 & 66.69\% & 89.73\% & 66.83\%\\
+$10^{-2}$ & 1.5584 & 63.36\% & 87.65\% & 63.16\%\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Tuning therefore confirmed the baseline instead of improving it. Search scores are lower than these because each
+search trial trains for 5 epochs instead of 10. Colorization and captioning settings were not searched.

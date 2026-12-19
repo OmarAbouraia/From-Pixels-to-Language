@@ -1,0 +1,99 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage[margin=2.4cm]{geometry}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{xcolor}
+\usepackage{float}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{enumitem}
+\usepackage{microtype}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning}
+\usepackage[hidelinks]{hyperref}
+
+\graphicspath{{figures/}}
+\setlist{itemsep=2pt,topsep=4pt}
+\captionsetup{font=small,labelfont=bf}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{6pt}
+\setlength{\emergencystretch}{2em}
+
+\newcommand{\code}[1]{\texttt{#1}}
+
+\tikzset{
+  box/.style={draw, rounded corners=2pt, align=center, font=\small, minimum height=9mm, inner sep=5pt},
+  enc/.style={box, fill=blue!8},
+  dec/.style={box, fill=orange!12},
+  io/.style={box, fill=gray!10},
+  arr/.style={-{Stealth[length=2mm]}, thick}
+}
+
+\begin{document}
+
+\begin{titlepage}
+\centering
+\IfFileExists{figures/asu_logo.png}
+  {\includegraphics[width=4cm]{asu_logo.png}}
+  {\fbox{\parbox[c][4cm][c]{4cm}{\centering University logo\\ \small figures/asu\_logo.png}}}
+
+\vspace{6mm}
+{\Large\bfseries Ain Shams University, Faculty of Engineering\par}
+\vspace{2mm}
+{\large i-CREDIT Hours Engineering Programs\par}
+\vspace{2mm}
+{\normalsize Computer Engineering and Software Systems /\\
+Computer and Artificial Intelligence Engineering\par}
+
+\vspace{14mm}
+{\large CSE 485 / CSE 488: Deep Learning\par}
+\vspace{6mm}
+\rule{\linewidth}{0.6pt}\par
+\vspace{4mm}
+{\huge\bfseries Final Project:\\[3mm] From Pixels to Language\par}
+\vspace{4mm}
+\rule{\linewidth}{0.6pt}\par
+
+\vspace{10mm}
+{\large\textbf{Instructors}\par}
+\vspace{2mm}
+{\large Dr.\ Mahmoud Khalil\\ Eng.\ Seif Yasser\par}
+
+\vspace{10mm}
+{\large\textbf{Team 11}\par}
+\vspace{3mm}
+{\large
+\begin{tabular}{ll}
+Mariam Tarek   & 23P0214\\
+Mariam Ibrahim & 23P0123\\
+Hossam Osama   & 23P0010\\
+Omar Ahmed     & 23P0100
+\end{tabular}\par}
+
+\vfill
+{\large December 2026\par}
+\end{titlepage}
+
+\tableofcontents
+\clearpage
+
+\input{sections/01_introduction}
+\input{sections/02_data}
+\input{sections/03_models}
+\input{sections/04_experiments}
+\input{sections/05_tuning}
+\input{sections/06_tracking}
+\input{sections/07_evaluation}
+\input{sections/08_explainability}
+\input{sections/09_benchmarking}
+\input{sections/10_selection}
+\input{sections/11_limitations}
+\input{sections/12_contributions}
+\input{sections/13_references}
+
+\end{document}

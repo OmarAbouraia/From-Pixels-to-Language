@@ -1,0 +1,56 @@
+\section{Introduction}
+
+This project starts from one bird photograph and answers three questions: which species is it, what colors
+would a grayscale version have, and how would a person describe it?
+
+The three tasks share one visual encoder. A ResNet18 is first trained to classify 200 bird species. Its
+classification layer is then removed, and the remaining backbone is reused for image colorization and image
+captioning (Figure~\ref{fig:overview}).
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[node distance=9mm and 12mm]
+\node[io] (img) {Bird photo\\$224\times224$};
+\node[enc, right=of img] (enc) {Shared encoder\\ResNet18};
+\node[dec, right=20mm of enc] (col) {U-Net-style\\decoder};
+\node[dec, above=of col] (cls) {Linear\\classifier};
+\node[dec, below=of col] (cap) {Caption decoder\\(three variants)};
+\node[io, right=of cls] (o1) {Species};
+\node[io, right=of col] (o2) {Color image};
+\node[io, right=of cap] (o3) {Caption};
+\draw[arr] (img) -- (enc);
+\draw[arr] (enc) |- (cls);
+\draw[arr] (enc) -- (col);
+\draw[arr] (enc) |- (cap);
+\draw[arr] (cls) -- (o1);
+\draw[arr] (col) -- (o2);
+\draw[arr] (cap) -- (o3);
+\end{tikzpicture}
+\caption{One encoder, three tasks. For colorization the input is the grayscale photo and the encoder is
+fine-tuned further. For captioning the encoder is frozen.}
+\label{fig:overview}
+\end{figure}
+
+\textbf{Main results.}
+\begin{itemize}
+\item \textbf{Classification:} a fine-tuned ResNet18 reaches 69.09\% test accuracy (90.56\% top-5). A residual
+  CNN trained from scratch reaches 50.64\%.
+\item \textbf{Colorization:} the final model scores 24.40~dB PSNR on the test split, against 23.12~dB for
+  leaving the image gray.
+\item \textbf{Captioning:} Show-and-Tell scores best on BLEU, ROUGE-L and CIDEr-D. A Transformer writes the
+  most varied captions.
+\item \textbf{What did not work:} our first captioning round collapsed to a single sentence template. One
+  cause was the metric used to select the model. Section~\ref{sec:collapse} explains the failure and the fix.
+\end{itemize}
+
+All models run from one command-line interface (\code{src/cli.py}). A unified demo and a small web page apply
+them to a single image (Figure~\ref{fig:demo}).
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\linewidth]{demo_results.jpg}
+\caption{Unified demo on three test images. The species is correct with over 92\% confidence each time.
+Backgrounds get plausible colors, but the red and yellow plumage is lost. The captions use beam size 3, the demo
+default, and are very similar across models.}
+\label{fig:demo}
+\end{figure}

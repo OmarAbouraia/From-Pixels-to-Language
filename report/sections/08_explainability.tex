@@ -1,0 +1,58 @@
+\section{Explainability}
+
+\subsection{Grad-CAM for the classifier}
+
+Grad-CAM~\cite{selvaraju2017gradcam} highlights the regions that raise the score of a class. We apply it to the
+last convolutional block of the fine-tuned ResNet18. For wrong predictions we also compute the map of the true
+species, to see what the model missed.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.72\linewidth]{gradcam_correct_1.jpg}
+
+\includegraphics[width=0.72\linewidth]{gradcam_correct_2.jpg}
+\caption{Correct predictions. Ivory Gull: the map is centered on the white body, not on the rocks or water. Cliff
+Swallow: the map follows the small bird although it is off-center, and ignores most of the wire.}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.72\linewidth]{gradcam_wrong_1.jpg}
+
+\includegraphics[width=0.72\linewidth]{gradcam_wrong_1_true.jpg}
+\caption{Wrong prediction: Great Crested Flycatcher, predicted as Mourning Warbler. The map for the prediction (top) is
+on the gray head and upper body. The map for the true species (bottom) falls below the bird, partly on the background,
+so the model found little evidence for it on the bird itself.}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.72\linewidth]{gradcam_wrong_2.jpg}
+
+\includegraphics[width=0.72\linewidth]{gradcam_wrong_2_true.jpg}
+\caption{Wrong prediction: Song Sparrow, predicted as Henslow Sparrow, another streaked brown sparrow. The map for the
+prediction (top) is on the streaked breast. The map for the true species (bottom) is on the head and the background
+above it.}
+\end{figure}
+
+\textbf{What we learn.} In these four examples the predicted class is based on the bird, also when the prediction is
+wrong. The second mistake is between two similar species, which fits the confusions in Section~\ref{sec:metrics}. The maps are coarse ($7\times7$), so they cannot
+show whether a small detail such as an eye ring was used.
+
+\subsection{Attention maps for captioning}
+
+The Attention decoder gives one $7\times7$ map per generated word: the regions it weighted before writing it.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\linewidth]{attention_bird5238.jpg}
+
+\includegraphics[width=\linewidth]{attention_bird2253.jpg}
+\caption{Attention per word for two test images (greedy decoding). Brighter means more attention. The second
+caption continues after the last word shown.}
+\end{figure}
+
+\textbf{The attention is only loosely tied to the words.} For ``bird'' and the first color word it covers the bird.
+For others, such as ``black bill'' in the second image, it falls mostly on the background. The maps are broad and
+alternate between the center and the border. We therefore do not claim that the model looks at the part it names.
+This fits the scores: attention did not improve CIDEr-D or the grounding gap over Show-and-Tell.

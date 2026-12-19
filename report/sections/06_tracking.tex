@@ -1,0 +1,64 @@
+\section{Experiment Tracking}
+
+Runs are recorded in two ways.
+
+\textbf{Files next to each checkpoint.} Every training run saves its history. Depending on the task, it also saves
+curves, a summary and the configuration.
+
+\textbf{MLflow.} \code{python -m src.cli track} scans finished run folders and logs parameters, per-epoch metrics
+and result files to a local MLflow database. Captioning runs log themselves when training ends. Logging finished
+folders means an interrupted Colab session cannot corrupt the tracking data.
+
+The tracking notebook logged 17 classification runs:
+
+\begin{table}[H]
+\centering
+\caption{Classification runs logged to MLflow.}
+\begin{tabular}{lr}
+\toprule
+Group & Runs\\
+\midrule
+Feature extraction and fine-tuning & 2\\
+Weight-decay experiments & 3\\
+Grid search trials & 6\\
+Random search trials & 6\\
+\midrule
+Total & 17\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{A bug we fixed.} The first tracking run reported 22 runs, because the tool scanned its own MLflow folder
+and logged five runs twice. The scan now skips that folder, and a test covers the case.
+
+\textbf{Export.} \code{track -{}-export} writes a summary table and comparison curves of all runs.
+Table~\ref{tab:runs} shows the main rows; the other tuning trials are in Table~\ref{tab:trials}.
+
+\begin{table}[H]
+\centering
+\small
+\caption{Extract of the exported run summary (validation scores).}
+\label{tab:runs}
+\begin{tabular}{lrrrrr}
+\toprule
+Run & Epochs & Learning rate & Loss & Accuracy & Macro F1\\
+\midrule
+\code{Feature-Extraction} & 10 & $10^{-3}$ & 1.6689 & 54.76\% & 53.92\%\\
+\code{Fine-Tuning} & 10 & $10^{-4}$ & 1.3116 & 67.70\% & 67.48\%\\
+\code{Hyperparameter-Tuning/WD-0001} & 10 & $10^{-4}$ & 1.3422 & 65.86\% & 65.91\%\\
+\code{Hyperparameter-Tuning/WD-001} & 10 & $10^{-4}$ & 1.3405 & 66.69\% & 66.83\%\\
+\code{Hyperparameter-Tuning/WD-01} & 10 & -- & 1.5584 & -- & --\\
+\code{Tuning/grid/trial\_03} & 5 & $10^{-4}$ & 1.6793 & 61.10\% & 60.60\%\\
+\code{Tuning/random/trial\_05} & 5 & $8.98\times10^{-5}$ & 1.7349 & 61.19\% & 60.54\%\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The export has no accuracy or macro F1 for \code{WD-01}. Its scores are in Table~\ref{tab:wd}.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\linewidth]{tracked_runs_curves.png}
+\caption{Exported curves of all 17 tracked runs. Points at epoch 0 are the final summary loss of each run, not a
+measurement before training.}
+\end{figure}

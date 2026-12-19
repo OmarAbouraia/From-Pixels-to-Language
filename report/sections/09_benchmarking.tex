@@ -1,0 +1,47 @@
+\section{Benchmarking}
+
+We benchmark against reference baselines of our own, under the same metrics: for captioning, a human caption of the same
+image, a human caption of a random other image, a fixed caption, and the most frequent training caption
+(Table~\ref{tab:baselines}). They are scored on the validation split, where they can be set against
+Tables~\ref{tab:capval} and~\ref{tab:decoding}. One difference remains: the baselines use 9 references per image and
+the models 10, which slightly favors the models.
+
+\textbf{Result.} On validation, Show-and-Tell with greedy decoding beats the strongest constant caption on CIDEr-D (0.504
+against 0.418) but not on BLEU-4 (0.536 against 0.568). It scores above a human caption on both, which says more about
+the metrics than about the model.
+
+\textbf{Published work.} Hendricks et al.~\cite{hendricks2016generating} trained an LSTM description model on CUB. Their
+setup differs from ours: features from a fine-tuned classifier of their own, the coco-caption toolkit, and different
+references. The numbers are therefore not directly comparable, and we do not quote them. A zero-shot comparison with
+BLIP~\cite{li2022blip} on our split is left for future work.
+
+\subsection{What a fair comparison needs}
+
+\begin{table}[H]
+\centering
+\small
+\caption{Conditions to check before comparing with other work.}
+\begin{tabularx}{\linewidth}{lXX}
+\toprule
+Task & Our setting & What can make a comparison unfair\\
+\midrule
+Classification & ResNet18, $224\times224$, no bounding boxes or part labels, trained on 4,795 images & Larger
+  networks, higher resolution, bounding boxes, or training on all 5,994 images. Published scores are on the test
+  split, so only our test accuracy (Table~\ref{tab:clstest}) should be compared\\
+Colorization & PSNR and MAE in RGB at $224\times224$ & Scores in Lab space or at other sizes, where the true
+  brightness is kept exactly\\
+Captioning & CIDEr-D with our tokenizer, 10 references, word statistics from our test split & Other tokenizers,
+  reference counts, or zero-shot CUB splits with unseen species\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Internal benchmarks}
+
+Every task has at least one simple reference measured by us:
+\begin{itemize}
+\item \textbf{Classification:} a CNN of similar size trained from scratch (Tables~\ref{tab:cls} and~\ref{tab:clstest}).
+\item \textbf{Colorization:} the gray copy of the image (Table~\ref{tab:color}).
+\item \textbf{Captioning:} human captions and constant captions (Table~\ref{tab:baselines}), and three decoders with
+  the same encoder, data and metrics (Table~\ref{tab:captest}).
+\end{itemize}

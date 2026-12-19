@@ -1,0 +1,74 @@
+\section{Failures and Limitations}
+
+\subsection{Template collapse in captioning}
+\label{sec:collapse}
+
+In round 1, the Attention and Show-and-Tell decoders ended up writing nearly the same sentence for every bird:
+
+\begin{quote}
+``this bird has wings that are black and has a white belly''
+\end{quote}
+
+Three decisions caused it or made it worse:
+\begin{enumerate}
+\item \textbf{We selected by CIDEr-D.} On this dataset a repeated template scores well
+  (Table~\ref{tab:baselines}), so selection kept the epochs with the \emph{least} varied captions.
+\item \textbf{We stopped on CIDEr-D.} The Attention run stopped at epoch 8 while its validation loss was still
+  falling.
+\item \textbf{We used beam search.} It returns the most likely sentence, which here is the template.
+\end{enumerate}
+
+\begin{table}[H]
+\centering
+\small
+\caption{Distinct captions over 1,198 validation images, before and after the fix.}
+\begin{tabular}{lrrr}
+\toprule
+Model & Round 1, greedy & Round 1, beam 3 & Round 2, greedy\\
+\midrule
+Attention & 37 (epoch 3) & 6 & 325 (epoch 30)\\
+Show-and-Tell & 57 (epoch 14) & 19 & 221 (epoch 29)\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{The fix.} Round 2 selects, stops and adjusts the learning rate by validation loss, which a template cannot
+lower on every image. The decoding must keep at least 10\% distinct captions on validation. The models and the
+training objective did not change.
+
+\textbf{What remains.} Diversity is much higher, but still far below that of humans (1,197). Beam search still pulls
+all three models toward the template, as Figure~\ref{fig:demo} shows.
+
+\subsection{Other things that did not work}
+
+\begin{itemize}
+\item \textbf{Weight decay} did not improve fine-tuning at any of the three values tested.
+\item \textbf{Hyperparameter search} confirmed the baseline learning rate instead of improving it.
+\item \textbf{Attention and the Transformer} did not beat the simpler Show-and-Tell on overlap metrics or the
+  grounding gap.
+\item \textbf{The CNN from scratch} memorized the training set (almost 100\% training accuracy) and stayed at 48.83\%
+  on validation, despite stronger augmentation, dropout and label smoothing.
+\end{itemize}
+
+\subsection{Limitations}
+
+\begin{itemize}
+\item \textbf{Only 200 bird species.} Any image, even without a bird, gets a species and a bird caption.
+\item \textbf{Muted colors.} When a region could have several colors, the L1 loss favors an average, grayish one.
+  Plumage suffers most.
+\item \textbf{Small square output.} Colorized images are $224\times224$ and lose the original proportions.
+\item \textbf{Frozen encoder for captions.} Its features were trained to separate species, not to describe parts and
+  colors, and its $7\times7$ grid is too coarse for small details.
+\item \textbf{One seed.} Every model was trained once, so small differences may be noise.
+\item \textbf{Small validation classes.} Six images per species make per-species scores unreliable.
+\end{itemize}
+
+\subsection{Future work}
+
+\begin{itemize}
+\item Colorization: predict only the color channels in Lab space, or add a perceptual loss.
+\item Captioning: use an objective that rewards image-specific words, and sampling-based decoding.
+\item Encoder: try a stronger backbone and a finer feature grid.
+\item Benchmarking: run a pretrained BLIP model zero-shot on our test split, with our metrics.
+\item Evaluation: repeat the main runs with several seeds, and ask people to rate the captions.
+\end{itemize}
