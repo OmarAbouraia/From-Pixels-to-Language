@@ -264,3 +264,21 @@ outputs/cnn_v3/*
 !outputs/captioning/
 outputs/captioning/*
 !outputs/captioning/vocab.json
+
+# Local demo photos for the CLI demo and the GUI
+demo_images/
+
+# LaTeX build files of the final report
+report/main.pdf
+report/**/*.aux
+report/**/*.log
+report/**/*.toc
+report/**/*.out
+report/**/*.lof
+report/**/*.lot
+report/**/*.fls
+report/**/*.fdb_latexmk
+report/**/*.synctex.gz
+report/**/*.bbl
+report/**/*.blg
+report/*.zip
