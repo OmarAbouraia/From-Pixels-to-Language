@@ -1,0 +1,172 @@
+{
+  "num_images": 5794,
+  "full_test_split": true,
+  "decoding": "greedy",
+  "device": "cpu",
+  "blip_checkpoint": "Salesforce/blip-image-captioning-base",
+  "models": {
+    "blip_base": {
+      "prompt": null,
+      "bleu_1": 0.36574849865555964,
+      "bleu_2": 0.18947686472180753,
+      "bleu_3": 0.09811734966955213,
+      "bleu_4": 0.04612058705262542,
+      "rouge_l": 0.3201158701604058,
+      "cider": 0.021781930740988838,
+      "distinct_captions": 1399,
+      "distinct_captions_ratio": 0.24145667932343803,
+      "distinct_1": 0.008072897783578663,
+      "distinct_2": 0.025155288231822143,
+      "vocab_used": 334,
+      "avg_length": 7.140662754573697,
+      "novelty": 1.0,
+      "n_samples": 5794,
+      "cider_shuffled": 0.005134070830812972,
+      "grounding_gap": 0.016647859910175866,
+      "examples": [
+        {
+          "image_id": 0,
+          "generated": "a bird flying over the ocean with a bird in the background",
+          "reference": "the medium sized bird has a dark grey color, a black downward curved beak, and long wings."
+        },
+        {
+          "image_id": 724,
+          "generated": "a bird is perched on a tree",
+          "reference": "this bird has a white belly and breast with brown crown and superciliary."
+        },
+        {
+          "image_id": 1448,
+          "generated": "a bird is swimming in the water",
+          "reference": "the bird has a small bill that is orange and red."
+        },
+        {
+          "image_id": 2172,
+          "generated": "a bird sitting on a wire",
+          "reference": "this bird has a white crown and breast, a black eyering, brown wings, and a yellow belly."
+        },
+        {
+          "image_id": 2896,
+          "generated": "a bird sitting on a branch",
+          "reference": "this bird is thin and slender, standing on small talons with long dark gray wings and a light gray chest."
+        },
+        {
+          "image_id": 3620,
+          "generated": "a bird perched on a branch",
+          "reference": "a small, round, tan and brown bird, with a squat brown beak and orange-brown tarsus and feet."
+        },
+        {
+          "image_id": 4344,
+          "generated": "a bird sitting on a branch",
+          "reference": "the white, black and yellow bird sits high in the tree during the fall."
+        },
+        {
+          "image_id": 5068,
+          "generated": "a small yellow bird",
+          "reference": "a small bird with bright yellow throat and belly, some dark grey feathers on it's sides, grey wings and tail, black malar stripe, and a green crown."
+        }
+      ]
+    },
+    "blip_base_prompted": {
+      "prompt": "this bird has",
+      "bleu_1": 0.470635075520173,
+      "bleu_2": 0.420450282945604,
+      "bleu_3": 0.36984551593529,
+      "bleu_4": 0.30111945862094663,
+      "rouge_l": 0.5257354749342337,
+      "cider": 0.18512318507308204,
+      "distinct_captions": 533,
+      "distinct_captions_ratio": 0.09199171556782879,
+      "distinct_1": 0.007270926717398103,
+      "distinct_2": 0.020627417275461968,
+      "vocab_used": 279,
+      "avg_length": 6.622713151536072,
+      "novelty": 0.984984466689679,
+      "n_samples": 5794,
+      "cider_shuffled": 0.05299498270401242,
+      "grounding_gap": 0.1321282023690696,
+      "examples": [
+        {
+          "image_id": 0,
+          "generated": "this bird has a long beak",
+          "reference": "the medium sized bird has a dark grey color, a black downward curved beak, and long wings."
+        },
+        {
+          "image_id": 724,
+          "generated": "this bird has a very long beak",
+          "reference": "this bird has a white belly and breast with brown crown and superciliary."
+        },
+        {
+          "image_id": 1448,
+          "generated": "this bird has a long neck",
+          "reference": "the bird has a small bill that is orange and red."
+        },
+        {
+          "image_id": 2172,
+          "generated": "this bird has a yellow breast",
+          "reference": "this bird has a white crown and breast, a black eyering, brown wings, and a yellow belly."
+        },
+        {
+          "image_id": 2896,
+          "generated": "this bird has a long bill",
+          "reference": "this bird is thin and slender, standing on small talons with long dark gray wings and a light gray chest."
+        },
+        {
+          "image_id": 3620,
+          "generated": "this bird has a yellow patch",
+          "reference": "a small, round, tan and brown bird, with a squat brown beak and orange-brown tarsus and feet."
+        },
+        {
+          "image_id": 4344,
+          "generated": "this bird has a white breast",
+          "reference": "the white, black and yellow bird sits high in the tree during the fall."
+        },
+        {
+          "image_id": 5068,
+          "generated": "this bird has a yellow breast",
+          "reference": "a small bird with bright yellow throat and belly, some dark grey feathers on it's sides, grey wings and tail, black malar stripe, and a green crown."
+        }
+      ]
+    }
+  },
+  "team_reported_full_test_greedy": {
+    "show_and_tell": {
+      "bleu_1": 0.9038,
+      "bleu_2": 0.7789,
+      "bleu_3": 0.646,
+      "bleu_4": 0.5245,
+      "rouge_l": 0.6248,
+      "cider": 0.5026,
+      "grounding_gap": 0.2993,
+      "distinct_captions_ratio": 0.0692,
+      "vocab_used": 51,
+      "novelty": 0.679,
+      "avg_length": 13.68
+    },
+    "attention_lstm": {
+      "bleu_1": 0.893,
+      "bleu_2": 0.7555,
+      "bleu_3": 0.6124,
+      "bleu_4": 0.4806,
+      "rouge_l": 0.598,
+      "cider": 0.415,
+      "grounding_gap": 0.2561,
+      "distinct_captions_ratio": 0.1237,
+      "vocab_used": 62,
+      "novelty": 0.8279,
+      "avg_length": 13.96
+    },
+    "transformer": {
+      "bleu_1": 0.8863,
+      "bleu_2": 0.7566,
+      "bleu_3": 0.6186,
+      "bleu_4": 0.4899,
+      "rouge_l": 0.6067,
+      "cider": 0.433,
+      "grounding_gap": 0.2841,
+      "distinct_captions_ratio": 0.2097,
+      "vocab_used": 84,
+      "novelty": 0.6538,
+      "avg_length": 13.33
+    }
+  }
+}

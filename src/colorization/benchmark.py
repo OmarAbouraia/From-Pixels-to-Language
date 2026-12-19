@@ -158,7 +158,9 @@ def bootstrap_ci(diff: torch.Tensor, n_boot: int = 10_000, seed: int = 0) -> tup
 
 
 def run(max_batches: int | None, batch_size: int, out_dir: Path, num_images: int | None = 1000,
-        seed: int = 0, grid_images: int = 6) -> dict:
+        seed: int = 0, grid_images: int = 6, device: str = "cpu") -> dict:
+    device = torch.device("cuda" if device == "auto" and torch.cuda.is_available()
+                          else ("cpu" if device == "auto" else device))
     from torch.utils.data import DataLoader, Subset
 
     torch.manual_seed(seed)
@@ -175,14 +177,14 @@ def run(max_batches: int | None, batch_size: int, out_dir: Path, num_images: int
         positions = list(range(len(test_set)))
     test_loader = DataLoader(test_set, batch_size=batch_size, shuffle=False, num_workers=0)
 
-    models, ckpt = build_models()
+    models, ckpt = build_models(device)
     scores = {name: {"psnr": [], "mae": []} for name in models}
     start = time.time()
     with torch.no_grad():
         for b, batch in enumerate(test_loader):
             if max_batches is not None and b >= max_batches:
                 break
-            gray, rgb = batch["grayscale"], batch["rgb"]
+            gray, rgb = batch["grayscale"].to(device), batch["rgb"].to(device)
             preds = {name: fn(gray, rgb) for name, fn in models.items()}
             for name, pred in preds.items():
                 scores[name]["psnr"] += psnr(pred, rgb).tolist()
@@ -210,12 +212,12 @@ def run(max_batches: int | None, batch_size: int, out_dir: Path, num_images: int
     # Grid: images spread evenly over the scored subset (the split is ordered by
     # species, so the first rows alone would all show one species).
     grid_positions = [positions[k * n // grid_images] for k in range(grid_images)]
-    save_benchmark_grid(build_grid(full_loader.dataset, grid_positions, models),
+    save_benchmark_grid(build_grid(full_loader.dataset, grid_positions, models, device),
                         out_dir / "benchmark_grid.png")
     return summary
 
 
-def build_models() -> tuple[dict, dict]:
+def build_models(device: torch.device | str = "cpu") -> tuple[dict, dict]:
     """Every compared method as ``fn(grayscale, rgb) -> rgb prediction``.
 
     Only the Lab-based reference models read ``rgb``, and only its L channel
@@ -223,8 +225,9 @@ def build_models() -> tuple[dict, dict]:
     """
     from src.colorization.model import load_colorization_model
 
-    ours, ckpt = load_colorization_model(OUR_CHECKPOINT, device="cpu")
-    eccv16, siggraph17 = load_zhang_model("zhang_eccv16"), load_zhang_model("zhang_siggraph17")
+    ours, ckpt = load_colorization_model(OUR_CHECKPOINT, device=device)
+    eccv16 = load_zhang_model("zhang_eccv16").to(device)
+    siggraph17 = load_zhang_model("zhang_siggraph17").to(device)
     models = {
         "ours_finetuned": lambda g, rgb: ours(g).clamp(0, 1),
         "zhang_eccv16": lambda g, rgb: zhang_colorize(eccv16, rgb),
@@ -236,11 +239,12 @@ def build_models() -> tuple[dict, dict]:
 
 
 @torch.no_grad()
-def build_grid(dataset, positions: list[int], models: dict) -> dict:
+def build_grid(dataset, positions: list[int], models: dict, device: torch.device | str = "cpu") -> dict:
     samples = [dataset[p] for p in positions]
-    gray = torch.stack([s["grayscale"] for s in samples])
-    rgb = torch.stack([s["rgb"] for s in samples])
-    return {"gray": gray, "rgb": rgb, **{name: fn(gray, rgb) for name, fn in models.items()}}
+    gray = torch.stack([s["grayscale"] for s in samples]).to(device)
+    rgb = torch.stack([s["rgb"] for s in samples]).to(device)
+    grid = {"gray": gray, "rgb": rgb, **{name: fn(gray, rgb) for name, fn in models.items()}}
+    return {name: t.cpu() for name, t in grid.items()}
 
 
 def save_benchmark_grid(grid: dict, path: Path) -> None:
@@ -279,8 +283,10 @@ def main() -> None:
     parser.add_argument("--num-images", type=int, default=1000,
                         help="seeded random subset of the test split; 0 = all 5,794 images (~3 h on CPU)")
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--device", default="cpu", help="cpu, cuda or auto")
     args = parser.parse_args()
-    summary = run(args.max_batches, args.batch_size, args.out_dir, args.num_images or None, args.seed)
+    summary = run(args.max_batches, args.batch_size, args.out_dir, args.num_images or None, args.seed,
+                  device=args.device)
     print(json.dumps(summary, indent=2))
 
 

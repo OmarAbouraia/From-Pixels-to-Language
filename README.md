@@ -444,6 +444,10 @@ python -m pytest tests/test_captioning_vocabulary.py tests/test_captioning_datas
 They run offline on a CPU with random weights and tiny fake data, so no checkpoint or
 dataset download is needed.
 
+### Benchmark
+
+`docs/Milestone_2/captioning_benchmark.md` compares our three models with the published open-source captioner BLIP base (Salesforce). The comparison uses the same 5,794 test images, the same references, the same metric code and greedy decoding. Ours win clearly on CIDEr-D: Show-and-Tell scores 0.503, BLIP prompted with "this bird has" 0.185 and BLIP unconditional 0.022. This is mostly because BLIP was never trained on CUB's attribute-style captions. Run it with `pip install transformers`, then `python -m src.captioning.benchmark --device auto`. Both benchmarks can also run on a Kaggle/Colab GPU with `Notebooks/Experiments/phase2_benchmarks_gpu.ipynb`.
+
 ## 14. Milestone 2 — Colorization
 
 Grayscale-to-RGB with a U-Net-style decoder on the shared ResNet18 encoder. Code:
