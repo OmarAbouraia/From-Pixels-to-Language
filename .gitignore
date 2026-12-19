@@ -264,3 +264,6 @@ outputs/cnn_v3/*
 !outputs/captioning/
 outputs/captioning/*
 !outputs/captioning/vocab.json
+
+# Third-party models for the colorization benchmark (code + ~270 MB weights)
+external_models/

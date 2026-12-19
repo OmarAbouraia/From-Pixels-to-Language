@@ -158,7 +158,11 @@ The −77.5 dB "loss" comes from the 4 test photos that are already grayscale. F
 
 **Interpretation.** The L1 loss rewards the colour that minimizes average error. When a region could be several colours (a bird's plumage), the best average is a desaturated mix. When context fixes the colour (sky, vegetation), the model is confident. This is the expected behaviour of a per-pixel regression loss on this task. It explains why the PSNR gain is moderate (+1.3 dB) even though the outputs look clearly colourized. Possible improvements, out of scope for this milestone: predicting chroma in Lab space, classification over colour bins, or a perceptual/adversarial loss.
 
-### 6.4 Reproducing
+### 6.4 Comparison with published models
+
+The model is benchmarked against the published open-source colorizers of Zhang et al. (ECCV16 and SIGGRAPH17), with the same test images and the same metric code. Results and analysis are in `colorization_benchmark.md`. In short: ours 24.46 dB, SIGGRAPH17 24.13 dB, ECCV16 22.13 dB on 1,000 test images.
+
+### 6.5 Reproducing
 
 Put the trained checkpoint at `outputs/colorization/finetune/best_model.pth`, then run from the repository root:
 

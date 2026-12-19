@@ -465,6 +465,8 @@ python -m src.cli predict --task colorization --checkpoint outputs/colorization/
 Runs are saved in `outputs/colorization/<mode>/`. There is no `evaluate --task colorization`
 command: use `train --test-only` as above.
 
+**Benchmark.** `docs/Milestone_2/colorization_benchmark.md` compares the model with the published open-source colorizers of Zhang et al. (ECCV16 and SIGGRAPH17). All models are scored on the same CUB test images with the same PSNR/MAE code. On 1,000 test images ours scores 24.46 dB, SIGGRAPH17 24.13 dB and ECCV16 22.13 dB. Ours and SIGGRAPH17 tie on MAE. Run it with `python -m src.colorization.benchmark` (setup steps are in the doc).
+
 ## 15. Unified demo
 
 Runs classification, colorization and all three captioning models on one or more images.
