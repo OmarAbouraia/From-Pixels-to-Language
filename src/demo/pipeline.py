@@ -157,7 +157,7 @@ class UnifiedDemoPipeline:
             raise FileNotFoundError(
                 "missing checkpoint file(s):\n" + "\n".join(missing)
                 + "\nCheckpoints are not stored in Git. "
-                "See 'Unified demo' in README.md for the expected files."
+                "See 'Checkpoints' in README.md for the expected files."
             )
 
     @staticmethod
